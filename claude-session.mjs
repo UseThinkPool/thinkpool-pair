@@ -25,7 +25,7 @@ import { reviewGatePreToolDecision } from './review-gate.mjs'
 import { reviewLaneToolDecision } from './review-lane-policy.mjs'
 import { crossPostNeedsCard } from './cross-terminal.mjs'
 import { WORKER_CROSSPOST_REASON, WORKER_QUESTION_REASON } from './spawned-lane-policy.mjs'
-import { correctContext } from './context-windows.mjs'
+import { contextUsageFromSdk } from './context-windows.mjs'
 import { normalizeClaudeCommandCatalog } from './claude-command-catalog.mjs'
 import { evidenceForToolResult } from './evidence-citations.mjs'
 import { THINKPOOL_RUNTIME_TURN_REMINDER, buildThinkPoolTurnGuidance, createRoomContextSelector, normalizeThinkPoolTurnCause, usesFullThinkPoolReminder } from './thinkpool-room-prompt.mjs'
@@ -144,10 +144,12 @@ export const READONLY_THINKPOOL_TOOLS = new Set([
   'search_past_work', 'list_briefs', 'search_briefs', 'read_brief', 'read_profile',
   'read_mcp_flight_recorder', 'project_intelligence', 'read_review_file',
 ])
-// Writes that never leave the owner's own account, are owner-verified bridge-side,
-// are shown in the room after the turn, and are undoable (/profile undo). The
-// owner chose save-without-asking for the personal profile, so no card.
-export const UNDOABLE_OWNER_THINKPOOL_TOOLS = new Set(['update_profile'])
+// Owner-verified profile tools that never leave the owner's own account and are
+// shown in the room: update_profile applies a direct item edit (explicit owner
+// request, undoable with /profile undo); propose_profile only records a pending
+// offer for the owner to confirm on a Remember this? card and writes nothing.
+// Both are low risk and raise no permission card.
+export const UNDOABLE_OWNER_THINKPOOL_TOOLS = new Set(['update_profile', 'propose_profile'])
 const NETWORK_TOOLS = new Set(['WebFetch', 'WebSearch'])
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 
@@ -356,7 +358,7 @@ export function startsSdkModelActivity (m) {
   return m.type === 'system' && m.subtype === 'thinking_tokens'
 }
 
-export function startClaudeSession({ cwd, model, effort: initialEffort = 'high', resume, env, mode: initialMode = 'default', onEvent, requestPermission, mcpServers, crossPostGate, crossRoomPostGate, didSpawnTarget = null, terminalRolePrompt, rolePrompt, blockSubagents = false, onSubmitPlan = null, onLaneDone = null, onReviewVerdict = null, reviewGate = null, reviewLane = false, spawned = false, lazy = false, roomContext = null, suggest = true, prepareCwd = null, admitStart = null, resilienceObserver = null, resilience = null, sandbox = null, serviceTier: initialServiceTier = 'default', learnedSkillPlugins = null, learnedSkillGuard = null, personalMode = null }) {
+export function startClaudeSession({ cwd, model, effort: initialEffort = 'high', resume, env, mode: initialMode = 'default', onEvent, onRateLimitSnapshot = null, requestPermission, mcpServers, crossPostGate, crossRoomPostGate, didSpawnTarget = null, terminalRolePrompt, rolePrompt, blockSubagents = false, onSubmitPlan = null, onLaneDone = null, onReviewVerdict = null, reviewGate = null, reviewLane = false, spawned = false, lazy = false, roomContext = null, suggest = true, prepareCwd = null, admitStart = null, resilienceObserver = null, resilience = null, sandbox = null, serviceTier: initialServiceTier = 'default', learnedSkillPlugins = null, learnedSkillGuard = null, personalMode = null }) {
   // Per-turn reminder + live ROOM NOW tail. roomContext (bridge-supplied) returns the
   // room's CURRENT state — sibling lanes, active git worktrees — or null. The static
   // rules keep the agent aware of the room's FEATURES; the live tail keeps it aware of
@@ -666,6 +668,14 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
       retryStalledTurn(quiet, { continueTurn: false })
       return
     }
+    // 'giveup' — the one auto-retry (or a hung compaction) also stalled past its
+    // ceiling. Clear turnActive BEFORE emitting so listeners see the turn ended
+    // (a terminal error; no result follows). The rest of the giveup handling is
+    // below after the retry/status branches.
+    if (action === 'giveup') {
+      forceStopped = true
+      turnActive = false
+    }
     // ALWAYS surface — a stall is never swallowed. emitRaw so this synthetic event
     // doesn't reset the silence clock (see emitRaw above).
     const ev = action === 'retry' && turnHadOutput && !turnResilience
@@ -690,12 +700,8 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
       retryStalledTurn(quiet)
       return
     }
-    // 'giveup' — the one auto-retry ALSO stalled past FORCE_STOP_MS. Fall back to the
-    // pre-2026-07-08 behavior: force-stop the turn so between-turns updates unblock, and
-    // let the human resend. The wedged loop is left in place; if it later throws, the
-    // catch self-heals.
-    forceStopped = true
-    turnActive = false
+    // 'giveup' remainder: turnActive/forceStopped were already cleared above. The
+    // wedged loop is left in place; if it later throws, the catch self-heals.
   }, 5000)
   stallTimer.unref?.()
 
@@ -1168,7 +1174,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
               ;(async () => {
                 try {
                   const c = await q?.getContextUsage?.()
-                  if (c) { emit({ kind: 'usage', ctx: correctContext({ used: c.totalTokens, max: c.maxTokens, pct: Math.round(c.percentage), model: c.model }) }); if (c.model) curModel = c.model }
+                  if (c) { emit({ kind: 'usage', ctx: contextUsageFromSdk(c) }); if (c.model) curModel = c.model }
                 } catch { /* control req may be unavailable */ }
               })()
               break
@@ -1425,7 +1431,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
               let ctx = null
               try {
                 const c = await q?.getContextUsage?.()
-                if (c) { ctx = correctContext({ used: c.totalTokens, max: c.maxTokens, pct: Math.round(c.percentage), model: c.model }); if (c.model) curModel = c.model }
+                if (c) { ctx = contextUsageFromSdk(c); if (c.model) curModel = c.model }
               } catch { /* control req may be unavailable */ }
               const u = m.usage || {}
               emit({ kind: 'usage', costUsd: m.total_cost_usd ?? null, tokens: (u.input_tokens || 0) + (u.output_tokens || 0), ctx })
@@ -1449,6 +1455,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
             const info = m.rate_limit_info || null
             const prev = rateLimit?.status
             rateLimit = info ? { ...info, at: Date.now() } : rateLimit
+            if (info) { try { onRateLimitSnapshot?.({ ...rateLimit }) } catch { /* observer never breaks the loop */ } }
             if (info && info.status !== 'allowed' && info.status !== prev) {
               const line = claudeRateLimitLine(info)
               if (line) emit({ kind: 'note', text: line })

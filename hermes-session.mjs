@@ -131,7 +131,8 @@ export function startHermesSession({
     const peerTool = thinkpoolPeerTool(tool.name)
     // Hermes may name thinkpool tools `mcp_thinkpool_<tool>`; classify them under
     // Claude's canonical `mcp__thinkpool__<tool>` so the shared risk table applies
-    // (update_profile is owner-gated and undoable: low risk, no card, as in Claude).
+    // (update_profile is owner-gated and undoable, and propose_profile only offers:
+    // both low risk, no card, as in Claude).
     const toolName = peerTool ? `mcp__thinkpool__${peerTool}` : String(tool.name || '').replace(/^mcp_thinkpool_/i, 'mcp__thinkpool__')
     const card = {
       id: `hermes-perm:${requestId}`,

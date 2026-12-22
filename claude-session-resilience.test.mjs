@@ -358,3 +358,33 @@ test('repeated no-output deadlines consume one shared retry budget and never sta
     assert.match(events.find((event) => event.kind === 'error')?.message || '', /Nothing else was sent/)
   } finally { session.end() }
 })
+
+test('rate_limit_event invokes onRateLimitSnapshot with the raw info and timestamp', async () => {
+  reset([{
+    messages: [
+      {
+        type: 'rate_limit_event',
+        rate_limit_info: {
+          status: 'allowed', rateLimitType: 'five_hour', utilization: 0.42,
+          resetsAt: 1_700_003_600, unifiedWindows: { five_hour: { utilization: 0.42, resetsAt: 1_700_003_600 } },
+        },
+      },
+      { type: 'result', subtype: 'success', session_id: 'claude-rl-session', usage: {} },
+    ],
+  }])
+  const events = []
+  const snapshots = []
+  const session = startClaudeSession({
+    model: 'custom-model', suggest: false,
+    onEvent: (event) => events.push(event),
+    onRateLimitSnapshot: (snapshot) => snapshots.push(snapshot),
+    resilience: resilience(),
+  })
+  try {
+    session.sendTurn('rate limit snapshot turn')
+    assert.equal(await waitFor(() => events.some((event) => event.kind === 'result')), true)
+    assert.equal(snapshots.length, 1)
+    assert.equal(snapshots[0].unifiedWindows.five_hour.utilization, 0.42)
+    assert.equal(typeof snapshots[0].at, 'number')
+  } finally { session.end() }
+})

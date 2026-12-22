@@ -47,5 +47,5 @@ test('Hermes and Codex mode switches resolve already-visible cards with the shar
   assert.match(modeSource, /s\.runtime === 'codex' \|\| s\.runtime === 'hermes'/)
   assert.match(modeSource, /payload\.mode === 'bypassPermissions'\) allowPending\(s\)/)
   assert.match(modeSource, /payload\.mode === 'acceptEdits'\) acceptEditsPending\(s\)/)
-  assert.match(modeSource, /payload\.mode === 'plan'\) drainPending\(s\)/)
+  assert.match(modeSource, /payload\.mode === 'plan'\) drainPending\(s, \{ keepProfileOffers: true \}\)/)
 })

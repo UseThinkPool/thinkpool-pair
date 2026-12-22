@@ -10,7 +10,8 @@ export const MCP_FLIGHT_RECORDER_TOOL = 'read_mcp_flight_recorder'
 export const PROJECT_INTELLIGENCE_TOOL = 'project_intelligence'
 // Owner-verified personal profile tools. The bridge exposes them only where
 // personalProfileToolsAvailable(entry) holds; Hermes must request exactly the same.
-export const PERSONAL_PROFILE_MCP_TOOLS = Object.freeze(['read_profile', 'update_profile'])
+// propose_profile only records a pending Remember this? offer; it never writes.
+export const PERSONAL_PROFILE_MCP_TOOLS = Object.freeze(['read_profile', 'update_profile', 'propose_profile'])
 
 export const CODING_TOOLS = Object.freeze([
   'web_search', 'web_extract', 'terminal', 'process', 'read_file', 'write_file',
@@ -65,8 +66,8 @@ export function hermesPolicyForRole(role, { mcpTools } = {}) {
   })
 }
 
-export function hermesRequiredMcpTools(role, { canSpawnWorkers = false, canManageAutomations = true, canUsePersonalProfile = false } = {}) {
-  if (role === 'ordinary') return [...PEER_MCP_TOOLS, ...(canManageAutomations ? AUTOMATION_MCP_TOOLS : []), HERMES_QUESTION_MCP_TOOL, MCP_FLIGHT_RECORDER_TOOL, PROJECT_INTELLIGENCE_TOOL, ROOM_FILE_DELIVERY_TOOL, ...(canUsePersonalProfile ? PERSONAL_PROFILE_MCP_TOOLS : []), ...(canSpawnWorkers ? ['spawn_terminal', 'close_terminal'] : [])]
+export function hermesRequiredMcpTools(role, { canSpawnWorkers = false, canManageAutomations = true, canUsePersonalProfile = false, canProposeProfile = false } = {}) {
+  if (role === 'ordinary') return [...PEER_MCP_TOOLS, ...(canManageAutomations ? AUTOMATION_MCP_TOOLS : []), HERMES_QUESTION_MCP_TOOL, MCP_FLIGHT_RECORDER_TOOL, PROJECT_INTELLIGENCE_TOOL, ROOM_FILE_DELIVERY_TOOL, ...(canUsePersonalProfile ? ['read_profile', 'update_profile'] : []), ...(canUsePersonalProfile && canProposeProfile ? ['propose_profile'] : []), ...(canSpawnWorkers ? ['spawn_terminal', 'close_terminal'] : [])]
   return [...ROLE_REQUIRED[role]]
 }
 

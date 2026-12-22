@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  PROFILE_DURABILITY_RULE,
   PROFILE_MAX_CHARS,
+  PROFILE_SECTION_EXAMPLES,
   PROFILE_TEMPLATE,
   applyProfileEdit,
   createPersonalRoomCache,
@@ -66,12 +68,25 @@ test('invalid ops and missing fields are refused', () => {
   assert.equal(applyProfileEdit(PROFILE_TEMPLATE, { op: 'replace', section: 'Basics', text: 'x' }).code, 'invalid_match')
 })
 
-test('hint names both tools and the dating rule', () => {
+test('hint carries both save paths, the durability rule, and the dating example', () => {
   const hint = personalRoomHint({ revision: 3 })
   assert.match(hint, /read_profile/)
   assert.match(hint, /update_profile/)
+  assert.match(hint, /propose_profile/)
+  assert.match(hint, /Remember this\?/)
   assert.match(hint, /2026-12-11/)
+  assert.match(hint, /six months/)
+  assert.doesNotMatch(hint, /ongoing threads/i)
   assert.match(personalRoomHint({ revision: 4, changed: true }), /revision 4/)
+})
+
+test('template drops the Ongoing junk drawer and shares one durability rule', () => {
+  const doc = parseProfile(PROFILE_TEMPLATE)
+  assert.deepEqual(doc.sections.map((section) => section.title), ['Basics', 'Health', 'Goals', 'Preferences'])
+  assert.match(PROFILE_DURABILITY_RULE, /six months/)
+  assert.match(PROFILE_DURABILITY_RULE, /Never save or propose plans, purchases, gifts, trips, prices/)
+  assert.match(PROFILE_DURABILITY_RULE, /explicit owner request still wins/)
+  assert.match(PROFILE_SECTION_EXAMPLES, /Basics, Health, Goals, Preferences/)
 })
 
 test('account client sends the bearer token and surfaces API errors', async () => {

@@ -23,9 +23,11 @@ const waitFor = (predicate, timeoutMs = 2000) => new Promise((resolve, reject) =
 })
 
 // In-process ACP agent double with agy 1.5.32's observed shapes.
-function fakeAgy({ authRequired = false, prompt = null } = {}) {
+function fakeAgy({ authRequired = false, prompt = null, setModeDelay = 0, setModeError = null } = {}) {
   const calls = []
   const notes = []
+  const promptModes = []
+  let currentModeId = 'default'
   let options = null
   const client = {
     alive: false,
@@ -45,10 +47,17 @@ function fakeAgy({ authRequired = false, prompt = null } = {}) {
         return {
           sessionId: params.sessionId || 'agy-1',
           models: { currentModelId: 'gemini-4-neon-high', availableModels: [{ modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon' }, { modelId: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen' }] },
-          modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'accept-edits' }, { id: 'plan' }] },
+          modes: { currentModeId, availableModes: [{ id: 'default' }, { id: 'accept-edits' }, { id: 'plan' }] },
         }
       }
+      if (method === 'session/set_mode') {
+        if (setModeDelay) await new Promise((resolve) => setTimeout(resolve, setModeDelay))
+        if (setModeError) throw setModeError
+        currentModeId = params.modeId
+        return {}
+      }
       if (method === 'session/prompt') {
+        promptModes.push(currentModeId)
         if (prompt) return prompt(options, params)
         options.onNotification('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'DONE' } } })
         return { stopReason: 'end_turn', _meta: { antigravity: { turnUsage: { inputTokens: 120, outputTokens: 7, thoughtTokens: 3 } } } }
@@ -57,7 +66,11 @@ function fakeAgy({ authRequired = false, prompt = null } = {}) {
     },
   }
   const factory = (opts) => { options = opts; return client }
-  return { calls, notes, factory, client, get options() { return options } }
+  return {
+    calls, notes, promptModes, factory, client,
+    get options() { return options },
+    get currentModeId() { return currentModeId },
+  }
 }
 
 const base = (agy, extra = {}) => ({
@@ -203,6 +216,163 @@ test('permission requests follow the bridge mode policy', async () => {
   assert.equal(planAsked, 0)
   assert.deepEqual(outcomes[0], { outcome: { outcome: 'cancelled' } })
   p.end()
+})
+
+test('switching to bypassPermissions during an active turn auto-allows the rest of the turn without a card', async () => {
+  let asked = 0
+  let session = null
+  const outcomes = []
+  const agy = fakeAgy({
+    prompt: async (opts, params) => {
+      const ask = (toolCallId) => opts.onRequest('session/request_permission', {
+        sessionId: params.sessionId,
+        toolCall: { toolCallId, kind: 'execute', title: 'Echo', rawInput: { CommandLine: 'echo hi' } },
+        options: [{ optionId: 'ok', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
+      }, outcomes.length)
+      outcomes.push(await ask('t1'))
+      outcomes.push(await ask('t2'))
+      return { stopReason: 'end_turn' }
+    },
+  })
+  const events = []
+  session = startAntigravitySession(base(agy, {
+    mode: 'default',
+    onEvent: (e) => events.push(e),
+    requestPermission: async () => {
+      asked++
+      if (asked === 1) {
+        assert.equal(session.turnActive, true)
+        assert.equal(session.setMode('bypassPermissions'), true)
+      }
+      return 'deny'
+    },
+  }))
+  session.sendTurn('go')
+  await waitFor(() => events.some((e) => e.kind === 'result'))
+  assert.equal(asked, 1, 'the card already raised was answered once; the next request was auto-allowed')
+  assert.deepEqual(outcomes[0], { outcome: { outcome: 'cancelled' } })
+  assert.deepEqual(outcomes[1], { outcome: { outcome: 'selected', optionId: 'ok' } })
+  assert.ok(events.some((e) => e.kind === 'mode' && e.mode === 'bypassPermissions'))
+  session.end()
+})
+
+test('plan mode chosen mid-turn is applied to agy after the turn ends', async () => {
+  let release
+  const agy = fakeAgy({ prompt: () => new Promise((resolve) => { release = () => resolve({ stopReason: 'end_turn' }) }) })
+  const events = []
+  const s = startAntigravitySession(base(agy, { onEvent: (e) => events.push(e) }))
+  s.sendTurn('go')
+  await waitFor(() => agy.calls.some((c) => c.method === 'session/prompt'))
+  assert.equal(s.setMode('plan'), true)
+  assert.equal(agy.calls.some((c) => c.method === 'session/set_mode'), false)
+  release()
+  await waitFor(() => events.some((e) => e.kind === 'result'))
+  await waitFor(() => agy.calls.some((c) => c.method === 'session/set_mode'))
+  assert.equal(agy.calls.find((c) => c.method === 'session/set_mode').params.modeId, 'plan')
+  s.end()
+})
+
+test('rapid idle plan → default switches drain both set_mode calls before the prompt', async () => {
+  const agy = fakeAgy({ setModeDelay: 20 })
+  const events = []
+  const s = startAntigravitySession(base(agy, { onEvent: (e) => events.push(e) }))
+  s.warm()
+  await waitFor(() => events.some((e) => e.kind === 'capabilities'))
+  assert.equal(s.setMode('plan'), true)
+  assert.equal(s.setMode('default'), true)
+  assert.equal(s.sendTurn('y'), true)
+  await waitFor(() => events.some((e) => e.kind === 'result'))
+  const seq = agy.calls
+    .filter((c) => c.method === 'session/set_mode' || c.method === 'session/prompt')
+    .map((c) => (c.method === 'session/set_mode' ? `set_mode:${c.params.modeId}` : 'prompt'))
+  assert.deepEqual(seq, ['set_mode:plan', 'set_mode:default', 'prompt'])
+  assert.deepEqual(agy.promptModes, ['default'])
+  assert.equal(agy.currentModeId, 'default')
+  s.end()
+})
+
+test('a mode switch during boot set_mode settles before the first prompt', async () => {
+  const agy = fakeAgy({ setModeDelay: 60 })
+  const events = []
+  const s = startAntigravitySession(base(agy, { mode: 'plan', onEvent: (e) => events.push(e) }))
+  s.warm()
+  await waitFor(() => agy.calls.some((c) => c.method === 'session/set_mode' && c.params.modeId === 'plan'))
+  assert.equal(s.setMode('bypassPermissions'), true)
+  assert.equal(s.sendTurn('y'), true)
+  await waitFor(() => events.some((e) => e.kind === 'result'))
+  const seq = agy.calls
+    .filter((c) => c.method === 'session/set_mode' || c.method === 'session/prompt')
+    .map((c) => (c.method === 'session/set_mode' ? `set_mode:${c.params.modeId}` : 'prompt'))
+  assert.deepEqual(seq, ['set_mode:plan', 'set_mode:default', 'prompt'])
+  assert.deepEqual(agy.promptModes, ['default'])
+  s.end()
+})
+
+test('plan → bypass mid-turn after abort syncs agy before the next prompt', async () => {
+  let releaseFirst
+  let promptCount = 0
+  const agy = fakeAgy({
+    prompt: () => {
+      promptCount += 1
+      if (promptCount === 1) return new Promise((resolve) => { releaseFirst = () => resolve({ stopReason: 'cancelled' }) })
+      return { stopReason: 'end_turn' }
+    },
+  })
+  const events = []
+  const s = startAntigravitySession(base(agy, { mode: 'plan', onEvent: (e) => events.push(e) }))
+  s.warm()
+  await waitFor(() => events.some((e) => e.kind === 'capabilities'))
+  assert.equal(s.sendTurn('first'), true)
+  await waitFor(() => agy.calls.some((c) => c.method === 'session/prompt'))
+  assert.equal(s.setMode('bypassPermissions'), true)
+  const aborting = s.abort()
+  assert.equal(s.sendTurn('second'), true)
+  releaseFirst()
+  await aborting
+  await waitFor(() => agy.promptModes.length === 2)
+  const seq = agy.calls
+    .filter((c) => c.method === 'session/set_mode' || c.method === 'session/prompt')
+    .map((c) => (c.method === 'session/set_mode' ? `set_mode:${c.params.modeId}` : 'prompt'))
+  assert.deepEqual(seq, ['set_mode:plan', 'prompt', 'set_mode:default', 'prompt'])
+  assert.deepEqual(agy.promptModes, ['plan', 'default'])
+  s.end()
+})
+
+test('a failed set_mode surfaces the error and does not run the turn in the wrong native mode', async () => {
+  const agy = fakeAgy({ setModeError: new Error('mode denied') })
+  const events = []
+  const s = startAntigravitySession(base(agy, { onEvent: (e) => events.push(e) }))
+  s.warm()
+  await waitFor(() => events.some((e) => e.kind === 'capabilities'))
+  assert.equal(s.setMode('plan'), true)
+  assert.equal(s.sendTurn('y'), true)
+  await waitFor(() => events.some((e) => e.kind === 'error' && /turn failed: Antigravity mode switch failed/i.test(e.message || '')))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(agy.calls.some((c) => c.method === 'session/prompt'), false)
+  assert.ok(events.some((e) => e.kind === 'error' && /Antigravity mode switch failed/.test(e.message || '')))
+  assert.equal(s.turnActive, false)
+  s.end()
+})
+
+test('all real Antigravity model ids stay byte-identical through set_model and announce', async () => {
+  const ids = [
+    'gemini-helium-high', 'gemini-helium-xhigh', 'gemini-helium-medium', 'gemini-helium-low',
+    'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
+  ]
+  const agy = fakeAgy()
+  const events = []
+  const s = startAntigravitySession(base(agy, { onEvent: (e) => events.push(e) }))
+  s.warm()
+  await waitFor(() => events.some((e) => e.kind === 'capabilities'))
+  for (const id of ids) {
+    const before = events.filter((e) => e.kind === 'model-switch').length
+    assert.equal(s.setModel(id), true, id)
+    await waitFor(() => events.filter((e) => e.kind === 'model-switch').length > before)
+    const evt = events.filter((e) => e.kind === 'model-switch').at(-1)
+    assert.deepEqual(evt, { kind: 'model-switch', status: 'success', model: id, requested: id })
+    assert.equal(agy.calls.filter((c) => c.method === 'session/set_model').at(-1).params.modelId, id)
+  }
+  s.end()
 })
 
 test('model switch is acknowledged by agy before the room is told; abort sends session/cancel', async () => {

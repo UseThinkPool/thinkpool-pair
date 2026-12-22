@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "bundleVersion": 54,
+  "bundleVersion": 55,
   "contracts": [
     {
       "id": "room-coordination",
-      "version": 18,
+      "version": 19,
       "routes": [
         {
           "id": "room-awareness",
@@ -33,9 +33,9 @@
         {
           "id": "personal-profile",
           "scope": "triggered",
-          "tools": ["read_profile", "update_profile"],
-          "trigger": "\\b(about me|my profile|personal profile|what do you know about me|remember (that|this|my|me|i)|forget (that|this|my)|save (that|this) (about|to) me)\\b|\\b(read_profile|update_profile)\\b",
-          "prompt": "When the owner asks what you know about them, refers to their own details, or asks you to remember or forget something about themselves, use read_profile and update_profile. Both work only on turns durably authored by the bridge account owner. Save one dated item per call, replace outdated items instead of duplicating them, never save secrets or other people's private details, and mention each save in one short clause; the owner can revert with /profile undo."
+          "tools": ["read_profile", "update_profile", "propose_profile"],
+          "trigger": "\\b(about me|my profile|personal profile|what do you know about me|remember (that|this|my|me|i)|forget (that|this|my)|save (that|this) (about|to) me)\\b|\\b(read_profile|update_profile|propose_profile)\\b",
+          "prompt": "When the owner asks what you know about them, refers to their own details, or explicitly asks you to remember, change, or forget something about themselves, use read_profile and update_profile. When you notice a durable fact yourself, use propose_profile with a reason: it only raises a Remember this? card and writes nothing unless the owner taps Remember. All of these work only on turns durably authored by the bridge account owner. Only slow-changing facts that should still be true in about six months belong in the profile: body and health facts, dated medications, constraints, recurring preferences, and long-term goals. Never save or propose plans, purchases, gifts, trips, prices, current games, shows, or books, anything tied to one date or holiday, or your own suggestions. One fact per item, dated in parentheses when it can change; an explicit owner request still wins over this list, but never for secrets or other people's private details. After a direct save, mention it in one short clause; the owner can revert with /profile undo."
         },
         {
           "id": "mcp-flight-recorder",
@@ -65,13 +65,14 @@
       ],
       "impact": [
         {"path": "bridge/cross-terminal.mjs"},
-        {"path": "bridge/bridge.mjs", "diffPattern": "read_terminal|search_past_work|list_briefs|search_briefs|read_brief|read_profile|update_profile|personalProfileHintFor|read_mcp_flight_recorder|project_intelligence|list_sessions|read_session|post_to_terminal|post_to_session"},
+        {"path": "bridge/bridge.mjs", "diffPattern": "read_terminal|search_past_work|list_briefs|search_briefs|read_brief|read_profile|update_profile|propose_profile|profileOffer|personalProfileHintFor|read_mcp_flight_recorder|project_intelligence|list_sessions|read_session|post_to_terminal|post_to_session"},
         {"path": "bridge/mcp-flight-recorder.mjs"},
         {"path": "bridge/project-intelligence.mjs"},
         {"path": "bridge/past-work-search.mjs"},
         {"path": "bridge/learned-skills.mjs"},
         {"path": "bridge/account-briefs.mjs"},
         {"path": "bridge/personal-profile.mjs"},
+        {"path": "bridge/profile-offers.mjs"},
         {"path": "bridge/codex-session.mjs", "diffPattern": "MCP|Mcp|mcp|read_terminal|list_sessions|read_session|post_to_terminal|post_to_session"},
         {"path": "bridge/codex-app-server.mjs", "diffPattern": "MCP|Mcp|mcp"}
       ],
@@ -83,7 +84,9 @@
         {"path": "bridge/bridge.mjs", "pattern": "'read_brief'"},
         {"path": "bridge/bridge.mjs", "pattern": "'read_profile'"},
         {"path": "bridge/bridge.mjs", "pattern": "'update_profile'"},
+        {"path": "bridge/bridge.mjs", "pattern": "'propose_profile'"},
         {"path": "bridge/personal-profile.mjs", "pattern": "applyProfileEdit"},
+        {"path": "bridge/profile-offers.mjs", "pattern": "createProfileOfferStore"},
         {"path": "bridge/bridge.mjs", "pattern": "'read_mcp_flight_recorder'"},
         {"path": "bridge/bridge.mjs", "pattern": "'project_intelligence'"},
         {"path": "bridge/mcp-flight-recorder.mjs", "pattern": "recordMcpFlightEvent"},

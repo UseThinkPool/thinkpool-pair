@@ -49,6 +49,12 @@ test('pending human input and repeated failures become BLOCKED', () => {
     { flag: 'BLOCKED', reason: 'waiting for input' },
   )
 
+  // A pending profile offer is optional: on its own it never marks the lane
+  // BLOCKED/waiting for input; a real permission card beside it still does.
+  const offer = { payload: { profileOffer: { id: 'offer-1' } } }
+  assert.equal(laneStatusOf({ session: active(false), pending: new Map([['offer', offer]]) }, NOW).statusFlag, null)
+  assert.equal(laneStatusOf({ session: active(false), pending: new Map([['offer', offer], ['tool', { payload: { risk: 'medium', toolName: 'Bash' } }]]) }, NOW).statusReason, 'waiting for input')
+
   const errors = [
     { kind: 'you', ts: NOW - 8_000 },
     { kind: 'tool_result', isError: true, ts: NOW - 6_000 },

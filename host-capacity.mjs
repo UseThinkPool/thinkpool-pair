@@ -40,7 +40,7 @@ export class HostCapacityAuthority {
         code: 'host_capacity',
         active: this.leases.size,
         limit: this.limit,
-        reason: `This bridge machine already has ${this.limit} live agent runtimes. Close a running lane or leave the task queued; Dispatch resumes when capacity returns.`,
+        reason: `This bridge machine already has ${this.limit} live agent runtimes. Nothing was queued. Close a running lane, then try again.`,
       })
     }
     this.leases.set(key, Object.freeze({ room, terminalId }))

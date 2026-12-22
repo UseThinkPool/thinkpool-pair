@@ -88,7 +88,9 @@ export function visibleWorkTurnsFromLog(log) {
   let current = null
   const finish = (closedByNext = false) => {
     if (!current) return
-    const outcome = current.resultText || current.replies.at(-1) || ''
+    // Prefer the full last assistant reply: resultText is clipped to 200 chars
+    // for the turn-done banner (Claude), which flattened longer handoff drafts.
+    const outcome = current.replies.at(-1) || current.resultText || ''
     if (current.request || outcome) turns.push({
       request: current.request,
       outcome,

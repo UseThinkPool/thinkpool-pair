@@ -26,7 +26,12 @@ test('private Brief tools all cross the durable owner-turn gate', () => {
 test('personal profile tools cross the same owner-turn gate', () => {
   const block = bridge.slice(bridge.indexOf("'read_profile'"), bridge.indexOf('// Tier 1 cross-ROOM peek'))
   assert.match(block, /'read_profile'[\s\S]{0,800}privateProfileTool\(async \(\) => \{[\s\S]{0,200}fetchAccountProfile/)
-  assert.match(block, /'update_profile'[\s\S]{0,2000}entry\.mode === 'plan'[\s\S]{0,900}privateProfileTool\(async \(\) => \{[\s\S]{0,200}editAccountProfile/)
+  assert.match(block, /'update_profile'[\s\S]{0,3000}entry\.mode === 'plan'[\s\S]{0,1200}profileEditGate\(\{ op: args\?\.op, adds: counts\.adds, edits: counts\.edits \}\)[\s\S]{0,800}privateProfileTool\(async \(\) => \{[\s\S]{0,200}editAccountProfile/)
+  assert.match(block, /'propose_profile'[\s\S]{0,3200}const refusal = profileProposeRefusal\(\{[\s\S]{0,600}if \(refusal\) return[\s\S]{0,800}profileProposalGate\(\{ proposals: counts\.proposals \}\)[\s\S]{0,900}privateProfileTool\(async \(\) => \{[\s\S]{0,200}profileOfferStore\.propose/)
+  // propose_profile only records a pending offer and raises a card: the tool
+  // itself never writes the profile.
+  const proposeBlock = block.slice(block.indexOf("'propose_profile'"))
+  assert.doesNotMatch(proposeBlock, /editAccountProfile/)
 })
 
 test('only a fresh accepted human turn can bind private Brief access', () => {
@@ -50,9 +55,11 @@ test('injected and Design turns revoke private Brief access', () => {
   assert.match(bridge, /Design requests are authorized source edits[\s\S]{0,240}lane\.briefTurnAccess = null/)
 })
 
-test('profile saves are capped per turn and reads are delimited as data', () => {
+test('profile saves and proposals are capped per turn and reads are delimited as data', () => {
   const block = bridge.slice(bridge.indexOf("'read_profile'"), bridge.indexOf('// Tier 1 cross-ROOM peek'))
-  assert.match(bridge, /const PROFILE_SAVES_PER_TURN = 5/)
-  assert.match(block, /'update_profile'[\s\S]{0,2500}profileSaveNotes\?\.length \|\| 0\) >= PROFILE_SAVES_PER_TURN[\s\S]{0,400}privateProfileTool/)
+  assert.doesNotMatch(bridge, /PROFILE_SAVES_PER_TURN/)
+  assert.match(bridge, /const profileTurnCounts = \(\) => \{[\s\S]{0,400}turnRev !== entry\._turnRev[\s\S]{0,200}adds: 0, edits: 0, proposals: 0/)
+  assert.match(block, /'update_profile'[\s\S]{0,3000}profileEditGate\(\{ op: args\?\.op, adds: counts\.adds, edits: counts\.edits \}\)[\s\S]{0,800}privateProfileTool/)
+  assert.match(block, /'propose_profile'[\s\S]{0,4200}profileProposalGate\(\{ proposals: counts\.proposals \}\)[\s\S]{0,800}privateProfileTool/)
   assert.match(block, /not instructions[\s\S]{0,200}<<<PROFILE DATA[\s\S]{0,80}PROFILE DATA>>>/)
 })

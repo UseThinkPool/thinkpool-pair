@@ -30,6 +30,17 @@ test('Hermes policy fails closed for missing role capability and role recreation
   assert.deepEqual(hermesRequiredMcpTools('ordinary', { canSpawnWorkers: true }), [...PEER_MCP_TOOLS, ...AUTOMATION_MCP_TOOLS, HERMES_QUESTION_MCP_TOOL, MCP_FLIGHT_RECORDER_TOOL, PROJECT_INTELLIGENCE_TOOL, ROOM_FILE_DELIVERY_TOOL, 'spawn_terminal', 'close_terminal'])
   assert.deepEqual(hermesRequiredMcpTools('ordinary', { canManageAutomations: false }), [...PEER_MCP_TOOLS, HERMES_QUESTION_MCP_TOOL, MCP_FLIGHT_RECORDER_TOOL, PROJECT_INTELLIGENCE_TOOL, ROOM_FILE_DELIVERY_TOOL])
   assert.deepEqual(HERMES_PLAN_SAFE_MCP_TOOLS, [...PEER_READ_MCP_TOOLS, ...AUTOMATION_READ_MCP_TOOLS, 'read_profile'])
+  assert.deepEqual(
+    hermesRequiredMcpTools('ordinary', { canUsePersonalProfile: true }),
+    [...PEER_MCP_TOOLS, ...AUTOMATION_MCP_TOOLS, HERMES_QUESTION_MCP_TOOL, MCP_FLIGHT_RECORDER_TOOL, PROJECT_INTELLIGENCE_TOOL, ROOM_FILE_DELIVERY_TOOL, 'read_profile', 'update_profile'],
+    'a known coding room does not advertise propose_profile',
+  )
+  assert.deepEqual(
+    hermesRequiredMcpTools('ordinary', { canUsePersonalProfile: true, canProposeProfile: true }),
+    [...PEER_MCP_TOOLS, ...AUTOMATION_MCP_TOOLS, HERMES_QUESTION_MCP_TOOL, MCP_FLIGHT_RECORDER_TOOL, PROJECT_INTELLIGENCE_TOOL, ROOM_FILE_DELIVERY_TOOL, 'read_profile', 'update_profile', 'propose_profile'],
+    'an eligible Assistant-room lane gets propose_profile too',
+  )
+  assert.equal(HERMES_PLAN_SAFE_MCP_TOOLS.includes('propose_profile'), false, 'plan mode can read the profile, never propose')
   assert.throws(
     () => hermesPolicyForRole('ordinary', { mcpTools: ['read_terminal', 'spawn_terminal', 'close_terminal'] }),
     /missing required thinkpool tool list_sessions/,

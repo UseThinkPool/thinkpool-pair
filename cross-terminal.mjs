@@ -152,11 +152,15 @@ export const laneStatusOf = (entry = {}, now = Date.now(), limits = LANE_STATUS)
   const lastActionAt = Number.isFinite(entry?.lastActionAt) ? entry.lastActionAt : (lastLogAt ?? null)
   const lastActionAgeMs = lastActionAt == null ? null : Math.max(0, now - lastActionAt)
   const busy = laneBusyOf(entry)
-  const pendingCount = entry?.pending instanceof Map
-    ? entry.pending.size
+  // Profile offer cards are optional prompts, not blocking gates: they never
+  // mark the lane blocked/waiting for input or hold back other work.
+  const pendingValues = entry?.pending instanceof Map
+    ? [...entry.pending.values()].filter((pending) => !pending?.payload?.profileOffer)
+    : null
+  const pendingCount = pendingValues
+    ? pendingValues.length
     : Math.max(0, Number(entry?.pendingCount) || 0)
-  const pendingReason = entry?.pending instanceof Map && [...entry.pending.values()]
-    .some((pending) => pending?.payload?.risk === 'ask')
+  const pendingReason = pendingValues && pendingValues.some((pending) => pending?.payload?.risk === 'ask')
     ? BLOCKED_REASON.NEEDS_INPUT
     : BLOCKED_REASON.NEEDS_DECISION
   const failures = recentFailureCount(log, limits)

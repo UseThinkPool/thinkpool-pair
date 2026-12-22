@@ -39,7 +39,7 @@ function fakeQuery({ prompt, options }) {
   return {
     [Symbol.asyncIterator]() { return iterator },
     async return() { out.end(); return { done: true } },
-    async getContextUsage() { return null },
+    async getContextUsage() { return record.contextUsage ?? null },
     async supportedModels() { return record.models || [] },
     async setModel() {},
     async setPermissionMode() {},
@@ -265,14 +265,61 @@ test('stall after output continues from state; a stall with a tool in flight doe
 
 test('approval classifier: checklist and read-only room tools never card', () => {
   assert.equal(classifyRisk('TodoWrite', { todos: [] }), 'low')
-  for (const name of ['search_past_work', 'list_briefs', 'search_briefs', 'read_brief', 'read_profile', 'update_profile', 'read_mcp_flight_recorder', 'project_intelligence', 'read_review_file']) {
+  for (const name of ['search_past_work', 'list_briefs', 'search_briefs', 'read_brief', 'read_profile', 'update_profile', 'propose_profile', 'read_mcp_flight_recorder', 'project_intelligence', 'read_review_file']) {
     assert.equal(classifyRisk(`mcp__thinkpool__${name}`, {}), 'low', name)
     assert.equal(autoAllow({ toolName: `mcp__thinkpool__${name}`, input: {}, mode: 'default' }), true, name)
   }
   assert.equal(classifyRisk('mcp__thinkpool__post_to_session', {}), 'medium')
   assert.equal(classifyRisk('mcp__other__search_past_work', {}), 'medium', 'only the thinkpool namespace')
   assert.equal(classifyRisk('mcp__other__update_profile', {}), 'medium', 'profile saves are trusted only from the thinkpool server')
+  assert.equal(classifyRisk('mcp__other__propose_profile', {}), 'medium', 'profile offers are trusted only from the thinkpool server')
   assert.equal(classifyRisk('Write', { file_path: 'x' }), 'medium')
+})
+
+// Captured reading (forced 400k window) from a resumed copy of room aa9dac33's
+// session with SDK 0.3.354; the live room terminal was not disturbed.
+const CAPTURED_400K = {
+  totalTokens: 366_511,
+  maxTokens: 400_000,
+  rawMaxTokens: 400_000,
+  autoCompactThreshold: 367_000,
+  isAutoCompactEnabled: true,
+  autocompactSource: 'env',
+  autoWindowAhead: null,
+  percentage: 92,
+  model: 'claude-opus-5-6',
+}
+
+test('context usage is measured against autoCompactThreshold at turn end', async () => {
+  const { s, events, q } = open()
+  await waitFor(() => queries.length)
+  const Q = q()
+  Q.contextUsage = CAPTURED_400K
+  init(Q)
+  s.sendTurn('hi')
+  Q.out.push({ type: 'result', subtype: 'success', session_id: 'sess-1', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } })
+  await waitFor(() => events.some((e) => e.kind === 'usage' && e.ctx))
+  const usage = events.findLast((e) => e.kind === 'usage' && e.ctx)
+  assert.deepEqual(usage.ctx, {
+    used: 366_511, max: 367_000, pct: 100, model: 'claude-opus-5-6', autoCompact: true,
+  })
+  s.end()
+})
+
+test('context usage is refreshed against the compaction threshold after compaction', async () => {
+  const { s, events, q } = open()
+  await waitFor(() => queries.length)
+  const Q = q()
+  Q.contextUsage = { ...CAPTURED_400K, totalTokens: 24_620, percentage: 6 }
+  init(Q)
+  s.sendTurn('hi')
+  Q.out.push({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 366_511 } })
+  await waitFor(() => events.some((e) => e.kind === 'usage' && e.ctx))
+  const usage = events.findLast((e) => e.kind === 'usage' && e.ctx)
+  assert.deepEqual(usage.ctx, {
+    used: 24_620, max: 367_000, pct: 7, model: 'claude-opus-5-6', autoCompact: true,
+  })
+  s.end()
 })
 
 test('model projection keeps per-model efforts and fast mode', () => {

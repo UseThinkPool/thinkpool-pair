@@ -22,6 +22,7 @@ import { resolveServeDir } from './serve-dir.mjs'
 import { pairKeyFor, pairTopic, CROSSROOM_BUS } from './cross-terminal.mjs'
 import { installedAgentCommands } from './agent-detect.mjs'
 import { agentVisibilityStates, setAgentPickerVisibility } from './agent-visibility.mjs'
+import { createProviderUsageReader, answerUsageRequest, storeClaudeSnapshotIfNewer } from './provider-usage.mjs'
 import { hostMemoryAdmission } from './host-memory.mjs'
 import { HostCapacityAuthority } from './host-capacity.mjs'
 import { createPairBusBroker, mergePairRoomRoster, pairBusStatusFromRealtime, PAIR_BUS_STATUS } from './pair-bus.mjs'
@@ -507,6 +508,16 @@ export function runBind(room, dir) {
   process.exit(0)
 }
 
+// The usage-req handler used inside runAccount, exported so the live RPC can be
+// exercised end to end without booting a Supabase client. It answers only when
+// payload.bridgeId matches this bridge generation.
+export function createUsageRpcHandler({ ownBridgeId, readUsage }) {
+  return async (payload, reply) => {
+    const answer = await answerUsageRequest({ ownBridgeId, payload, readUsage })
+    if (answer) reply('usage-res', answer)
+  }
+}
+
 // ── account supervisor: a headless child bridge per bound room, in its dir ──
 export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
   if (!acquireSingleton()) {
@@ -598,6 +609,31 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
   const childBetween = new Map() // room -> bool (between turns now — safe to restart per Contract #1)
   const childPeer = new Map()  // room -> bool (a web client is watching this room)
   const readyRooms = new Set() // child subscribed + restored + announced usable room state
+  // Claude usage snapshots ride the existing supervisor↔child IPC. The child
+  // answers only with lanes on the built-in Anthropic provider; the supervisor
+  // keeps the freshest snapshot and persists numbers + time only.
+  const usageChildReqs = new Map() // reqId -> { rooms, snapshots, resolve, timer }
+  const askClaudeSnapshots = () => new Promise((resolve) => {
+    const rooms = [...children.keys()].filter((room) => children.get(room)?.connected !== false)
+    if (!rooms.length) { resolve([]); return }
+    const reqId = randomUUID()
+    const pending = { rooms: new Set(rooms), snapshots: [], resolve, timer: null }
+    pending.timer = setTimeout(() => {
+      usageChildReqs.delete(reqId)
+      resolve(pending.snapshots)
+    }, 4000)
+    pending.timer.unref?.()
+    usageChildReqs.set(reqId, pending)
+    for (const room of rooms) {
+      try { children.get(room).send({ t: 'usage-claude-req', reqId }) } catch { pending.rooms.delete(room) }
+    }
+    if (!pending.rooms.size) {
+      clearTimeout(pending.timer)
+      usageChildReqs.delete(reqId)
+      resolve(pending.snapshots)
+    }
+  })
+  const usageReader = createProviderUsageReader({ askClaudeSnapshots })
   // thinkpool Ensemble cross-ROOM router (Tier 1): the supervisor is the only process
   // that knows every room on this machine, so it routes a child's read_session into the
   // target room's child and relays the reply back. roomNames feeds list_sessions; pairPending
@@ -786,7 +822,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
   }
   const pushPresence = () => {
     lastAnnouncedUpdate = JSON.stringify(updateStatusNow())
-    const full = { name: machine, bridgeId: BRIDGE_ID, version: VERSION, rooms: [...children.keys()], readyRooms: [...readyRooms], refused: [...refused].map(([code, reason]) => ({ code, reason })), service: runsAsService(), providerPubKey: PROVIDER_PUBKEY, providers: announceProviders(), agents: agentVisibilityStates(installedAgentCommands()), accountAuthState, update: updateStatusNow(), ts: Date.now() }
+    const full = { name: machine, bridgeId: BRIDGE_ID, version: VERSION, rooms: [...children.keys()], readyRooms: [...readyRooms], refused: [...refused].map(([code, reason]) => ({ code, reason })), service: runsAsService(), providerPubKey: PROVIDER_PUBKEY, providers: announceProviders(), agents: agentVisibilityStates(installedAgentCommands()), usage: true, accountAuthState, update: updateStatusNow(), ts: Date.now() }
     trackPrivatePresence(full)
     return trackPresence(publicAccountPresence(full))
   }
@@ -856,6 +892,14 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
   acctControl.on('broadcast', { event: 'providers-list-req' }, async ({ payload }) => {
     const nonce = payload?.nonce
     provReply('providers-list-res', { nonce, ok: true, providers: listProviders() })
+  })
+  // usage-req {nonce, bridgeId} → usage-res {nonce, ok, bridgeId, providers}.
+  // Only the bridge whose BRIDGE_ID matches answers, so a second machine on the
+  // account cannot put its readings on this machine's card. Nothing here logs
+  // values, keys, URLs or account data.
+  const usageRpc = createUsageRpcHandler({ ownBridgeId: BRIDGE_ID, readUsage: () => usageReader.read() })
+  acctControl.on('broadcast', { event: 'usage-req' }, async ({ payload }) => {
+    await usageRpc(payload, provReply)
   })
   // agent-visibility-set {cmd, enabled, nonce} changes only the web picker.
   // The runtime stays installed and explicit runtime requests keep working.
@@ -1290,11 +1334,27 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
         }
         else if (m.t === 'capacity-release') {
           const released = hostCapacity.release({ room, terminalId: m.terminalId })
-          // A released slot can unblock a durable Dispatch queue in any room.
+          // Tell other room bridges that host capacity changed; people can retry.
           if (released) {
             for (const peer of children.values()) {
               try { peer.send({ t: 'capacity-changed' }) } catch { /* child may be exiting */ }
             }
+          }
+        }
+        else if (m.t === 'usage-claude-snapshot') {
+          // Stored the moment a built-in Claude lane reports it, independent of
+          // dashboard reads; an older event never replaces a newer snapshot.
+          if (m.snapshot) storeClaudeSnapshotIfNewer(m.snapshot)
+        }
+        else if (m.t === 'usage-claude-res') {
+          const pending = usageChildReqs.get(m.reqId)
+          if (!pending) return
+          if (Array.isArray(m.snapshots)) pending.snapshots.push(...m.snapshots)
+          pending.rooms.delete(room)
+          if (!pending.rooms.size) {
+            clearTimeout(pending.timer)
+            usageChildReqs.delete(m.reqId)
+            pending.resolve(pending.snapshots)
           }
         }
         else if (m.t === 'restart-probe-result') {

@@ -178,7 +178,7 @@ test('providerNameMap: id→name only, anthropic excluded, drives the room-annou
 // up baseUrl + key host-side from the source row, and the source must be untouched.
 
 test('addProviderModel: clones baseUrl + key onto a new id, source untouched', () => {
-  const src = P.addProvider({ name: 'Z.ai GLM 4.6', baseUrl: 'https://api.z.ai/api/anthropic', model: 'glm-4.6', key: 'FAKE-zaikey-m3Gp' })
+  const src = P.addProvider({ name: 'Z.ai GLM 4.6', baseUrl: 'https://api.z.ai/api/anthropic', model: 'glm-4.6', key: 'FAKE-zaikey-0001' })
   assert.ok(src.ok)
 
   const clone = P.addProviderModel({ id: src.id, model: 'glm-4.5-air' })
@@ -193,11 +193,11 @@ test('addProviderModel: clones baseUrl + key onto a new id, source untouched', (
   assert.equal(c.baseUrl, s.baseUrl, 'baseUrl copied host-side')
   assert.equal(c.model, 'glm-4.5-air', 'the clone runs the NEW model')
   assert.equal(s.model, 'glm-4.6', 'the SOURCE row is untouched')
-  assert.equal(c.name, 'Z.ai glm-4.5-air', 'default name keeps the brand token so the switch menu groups them')
+  assert.equal(c.name, 'z.ai glm-4.5-air', 'default name uses the provider label so the switch menu groups them')
 
   // And the masked projection still never leaks the key.
   const listed = P.listProviders().find((p) => p.id === clone.id)
-  assert.equal(listed.keyHint, 'm3Gp')
+  assert.equal(listed.keyHint, '0001')
   assert.ok(!('key' in listed) && !('baseUrl' in listed), 'list never exposes key or baseUrl')
 
   // An explicit name wins over the derivation.
@@ -300,4 +300,205 @@ test('provider resilience policy: load persists, resolver is safe and projection
   const publicJson = JSON.stringify({ list: P.listProviders(), announce: P.announceProviders(), names: P.providerNameMap(), resolved })
   assert.ok(!/SENTINEL_POLICY_SECRET|sentinel-policy-url\.invalid/i.test(publicJson), 'no key or baseUrl reaches safe projections/resolver')
   P.removeProvider(added.id)
+})
+
+
+// ── provider label + duplicate/in-place behaviour (2026-12-22 review) ──────
+test('provider label: saved label wins, known host is exact, unknown custom/loopback is null', () => {
+  const saved = P.addProvider({
+    name: 'Work Router', provider: '  OpenRouter\u0000  ', baseUrl: 'https://api.z.ai/api/anthropic', key: 'FAKE-label-saved',
+  })
+  assert.ok(saved.ok)
+  assert.equal(P.listProviders().find((p) => p.id === saved.id).provider, 'OpenRouter', 'saved label wins over known host')
+  P.removeProvider(saved.id)
+
+  const known = P.addProvider({ name: 'Router', baseUrl: 'https://openrouter.ai/api', key: 'FAKE-label-known' })
+  assert.ok(known.ok)
+  assert.equal(P.listProviders().find((p) => p.id === known.id).provider, 'OpenRouter', 'known host derives a label')
+  P.removeProvider(known.id)
+
+  const lookalike = P.addProvider({ name: 'Private', baseUrl: 'https://openrouter.ai.evil.com/api', key: 'FAKE-label-evil' })
+  assert.ok(lookalike.ok)
+  assert.equal(P.listProviders().find((p) => p.id === lookalike.id).provider, null, 'look-alike host must not match')
+  const serialized = JSON.stringify([
+    P.listProviders().find((p) => p.id === lookalike.id),
+    P.announceProviders().find((p) => p.id === lookalike.id),
+  ])
+  assert.ok(!/openrouter\.ai\.evil\.com|FAKE-label-evil|https?:\/\//.test(serialized), 'unknown custom host exposes no hostname, URL or key')
+  P.removeProvider(lookalike.id)
+
+  const local = P.addProvider({ name: 'LM Studio', baseUrl: 'http://127.0.0.1:4321', model: 'qwen3-coder' })
+  assert.ok(local.ok)
+  assert.equal(P.listProviders().find((p) => p.id === local.id).provider, null, 'loopback gets no generic Local label')
+  P.removeProvider(local.id)
+})
+
+test('provider label: control characters stripped and capped at 60 characters', () => {
+  const raw = `  ${'A'.repeat(70)}\nB  `
+  const r = P.addProvider({ name: 'Long label', provider: raw, baseUrl: 'https://label-cap.invalid', key: 'FAKE-label-cap' })
+  assert.ok(r.ok)
+  const listed = P.listProviders().find((p) => p.id === r.id)
+  assert.equal(listed.provider, 'A'.repeat(60))
+  P.removeProvider(r.id)
+})
+
+test('two keys on one endpoint may hold the same model; duplicate check is per key, not endpoint', () => {
+  const a = P.addProvider({ name: 'Router A', baseUrl: 'https://openrouter.ai/api', model: 'deepseek/deepseek-v3', key: 'FAKE-two-keys-a' })
+  const b = P.addProvider({ name: 'Router B', baseUrl: 'https://openrouter.ai/api', model: 'deepseek/deepseek-v3', key: 'FAKE-two-keys-b' })
+  assert.ok(a.ok && b.ok, 'separate keys at the same endpoint may carry the same model')
+
+  assert.equal(P.addProviderModel({ id: a.id, model: 'deepseek/deepseek-v3' }).ok, false, 'same key + same model is refused')
+  const a2 = P.addProviderModel({ id: a.id, model: 'deepseek/deepseek-v4' })
+  const b2 = P.addProviderModel({ id: b.id, model: 'deepseek/deepseek-v4' })
+  assert.ok(a2.ok && b2.ok, 'each key may add the same second model independently')
+  assert.equal(P.listProviders().find((p) => p.id === a2.id).provider, 'OpenRouter')
+  P.removeProvider(a.id); P.removeProvider(b.id)
+  P.removeProvider(a2.id); P.removeProvider(b2.id)
+})
+
+test('addProvider refuses duplicate model and second model-less row for the same key+endpoint', () => {
+  const first = P.addProvider({ name: 'Router', baseUrl: 'https://openrouter.ai/api', model: 'deepseek/deepseek-v3', key: 'FAKE-dup-row' })
+  assert.ok(first.ok)
+  assert.equal(P.addProvider({ name: 'Router again', baseUrl: 'https://openrouter.ai/api', model: 'deepseek/deepseek-v3', key: 'FAKE-dup-row' }).ok, false, 'duplicate model refused')
+
+  const blank = P.addProvider({ name: 'Blank key', baseUrl: 'https://openrouter.ai/api', key: 'FAKE-dup-blank' })
+  assert.ok(blank.ok)
+  assert.equal(P.addProvider({ name: 'Blank key again', baseUrl: 'https://openrouter.ai/api', key: 'FAKE-dup-blank' }).ok, false, 'second modelless row refused')
+
+  P.removeProvider(first.id); P.removeProvider(blank.id)
+})
+
+test('addProviderModel fills a lone model-less row in place instead of cloning it', () => {
+  const src = P.addProvider({ name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', key: 'FAKE-fill-place' })
+  assert.ok(src.ok)
+  const before = P.listProviders().length
+  const filled = P.addProviderModel({ id: src.id, model: 'deepseek/deepseek-v3' })
+  assert.ok(filled.ok)
+  assert.equal(filled.id, src.id, 'the existing row is filled')
+  assert.equal(P.listProviders().length, before, 'no extra row was cloned')
+  const row = P.listProviders().find((p) => p.id === src.id)
+  assert.equal(row.model, 'deepseek/deepseek-v3')
+
+  // Removing the last model removes the key row entirely.
+  assert.ok(P.removeProvider(src.id).ok)
+  assert.equal(P.listProviders().some((p) => p.id === src.id), false)
+})
+
+test('addProviderModel default name uses the provider label, not brandOf(src.name)', () => {
+  const src = P.addProvider({
+    name: 'Claude Haiku 4.5', baseUrl: 'https://openrouter.ai/api', model: 'anthropic/claude-haiku-4.5', key: 'FAKE-provider-label-name',
+  })
+  assert.ok(src.ok)
+  const added = P.addProviderModel({ id: src.id, model: 'deepseek/deepseek-v4' })
+  assert.ok(added.ok)
+  const row = P.listProviders().find((p) => p.id === added.id)
+  assert.equal(row.provider, 'OpenRouter')
+  assert.equal(row.name, 'OpenRouter deepseek/deepseek-v4', 'default name uses the provider label')
+  P.removeProvider(src.id); P.removeProvider(added.id)
+})
+
+
+test('providerChoiceLabels lists only keys with a model and uses the provider label', () => {
+  assert.equal(P.providerChoiceLabels([
+    { id: 'anthropic', name: 'Anthropic (Claude)', model: null },
+    { id: 'a', name: 'OpenRouter', model: null },
+    { id: 'b', name: 'OpenRouter', model: '  ' },
+    { id: 'c', name: 'Claude Haiku 4.5', provider: 'OpenRouter', model: 'deepseek/v4' },
+  ]), 'OpenRouter (deepseek/v4)')
+})
+
+
+test('providerNameMap uses the explicit provider label for lane badges', () => {
+  const r = P.addProvider({ name: 'Claude Haiku 4.5', provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', model: 'anthropic/claude-haiku-4.5', key: 'FAKE-name-map-label' })
+  assert.ok(r.ok)
+  assert.equal(P.providerNameMap()[r.id], 'OpenRouter')
+  P.removeProvider(r.id)
+})
+
+
+test('provider choices resolve back through resolveProviderRef; provider labels are unique-only', () => {
+  const a = P.addProvider({ name: 'Claude Haiku 4.5', provider: 'ChoiceRouter', baseUrl: 'https://choice-router.invalid/api', model: 'anthropic/claude-haiku-4.5', key: 'FAKE-choice-resolve-a' })
+  assert.ok(a.ok)
+  assert.equal(P.resolveProviderRef('ChoiceRouter'), a.id, 'unique model-bearing provider label resolves')
+
+  const a2 = P.addProviderModel({ id: a.id, model: 'deepseek/deepseek-v4' })
+  assert.ok(a2.ok)
+  assert.equal(P.resolveProviderRef('ChoiceRouter'), null, 'ambiguous provider label stays null, never builtin')
+  const entries = P.providerChoiceEntries(P.listProviders()).filter((e) => e.id === a.id || e.id === a2.id)
+  assert.equal(entries.length, 2)
+  for (const entry of entries) assert.equal(P.resolveProviderRef(entry.label), entry.id, `choice "${entry.label}" resolves`)
+
+  // Two keys on the same provider/model must still list unique resolvable labels.
+  const k1 = P.addProvider({ name: 'Work Key', provider: 'TwoKeyRouter', baseUrl: 'https://two-key-router.invalid/api', model: 'deepseek/shared', key: 'FAKE-choice-two-keys-a' })
+  const k2 = P.addProvider({ name: 'Play Key', provider: 'TwoKeyRouter', baseUrl: 'https://two-key-router.invalid/api', model: 'deepseek/shared', key: 'FAKE-choice-two-keys-b' })
+  assert.ok(k1.ok && k2.ok)
+  const pair = P.providerChoiceEntries(P.listProviders()).filter((e) => e.id === k1.id || e.id === k2.id)
+  assert.equal(new Set(pair.map((e) => e.label.toLocaleLowerCase())).size, 2, 'listed labels are unique')
+  for (const entry of pair) assert.equal(P.resolveProviderRef(entry.label), entry.id)
+  assert.equal(P.resolveProviderRef('TwoKeyRouter'), null, 'provider label now has multiple model rows')
+  assert.equal(P.resolveProviderRef('never-registered'), null, 'unknown stays null, never builtin')
+
+  // Every label in the flat prompt string resolves back to a registered row.
+  const labels = P.providerChoiceLabels().split(', ')
+  const allEntries = P.providerChoiceEntries(P.listProviders())
+  for (const entry of allEntries) {
+    assert.ok(labels.includes(entry.label))
+    assert.equal(P.resolveProviderRef(entry.label), entry.id)
+  }
+
+  for (const id of [a.id, a2.id, k1.id, k2.id]) P.removeProvider(id)
+})
+
+test('addProvider refuses re-adding a key without a model and fills a blank row when given one', () => {
+  const first = P.addProvider({ name: 'OpenRouter', provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', model: 'deepseek/v4', key: 'FAKE-readd-modeled' })
+  assert.ok(first.ok)
+  const before = P.listProviders().length
+  const readd = P.addProvider({ name: 'OpenRouter', provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', key: 'FAKE-readd-modeled' })
+  assert.equal(readd.ok, false)
+  assert.match(readd.error, /already on the bridge/i)
+  assert.equal(P.listProviders().length, before, 'no hidden blank row written')
+  P.removeProvider(first.id)
+
+  const blank = P.addProvider({ name: 'OpenRouter', provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', key: 'FAKE-readd-blank' })
+  assert.ok(blank.ok)
+  const beforeFill = P.listProviders().length
+  const filled = P.addProvider({ name: 'OpenRouter', provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', model: 'deepseek/v4', key: 'FAKE-readd-blank' })
+  assert.ok(filled.ok)
+  assert.equal(filled.id, blank.id, 're-adding with a model fills the existing blank row')
+  assert.equal(P.listProviders().length, beforeFill, 'no extra row cloned')
+  const row = P.listProviders().find((p) => p.id === blank.id)
+  assert.equal(row.model, 'deepseek/v4')
+  assert.equal(row.provider, 'OpenRouter')
+  assert.equal(row.name, 'OpenRouter deepseek/v4')
+  P.removeProvider(blank.id)
+})
+
+test('addProviderModel fills a blank row with the default provider+model name when no display name is passed', () => {
+  const blank = P.addProvider({ name: 'OpenRouter', provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', key: 'FAKE-fill-default-name' })
+  assert.ok(blank.ok)
+  const filled = P.addProviderModel({ id: blank.id, model: 'deepseek/v4' })
+  assert.ok(filled.ok)
+  const row = P.listProviders().find((p) => p.id === blank.id)
+  assert.equal(row.name, 'OpenRouter deepseek/v4')
+  P.removeProvider(blank.id)
+
+  const named = P.addProvider({ name: 'OpenRouter', provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', key: 'FAKE-fill-explicit-name' })
+  assert.ok(named.ok)
+  assert.ok(P.addProviderModel({ id: named.id, model: 'deepseek/v4', name: 'My Display Name' }).ok)
+  assert.equal(P.listProviders().find((p) => p.id === named.id).name, 'My Display Name')
+  P.removeProvider(named.id)
+})
+
+test('claudeProviderTargetRefusal refuses a model-less custom key without a model but allows an explicit target', () => {
+  const blank = P.addProvider({ name: 'OpenRouter', provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', key: 'FAKE-target-refusal' })
+  assert.ok(blank.ok)
+  const refusal = P.claudeProviderTargetRefusal({ provider: blank.id })
+  assert.match(refusal || '', /no model configured/i)
+  assert.match(refusal || '', /OpenRouter/)
+  assert.match(P.claudeProviderTargetRefusal({ provider: blank.id, model: 'claude-opus-4-8' }) || '', /no model configured/i)
+  assert.equal(P.claudeProviderTargetRefusal({ provider: blank.id, model: 'deepseek/v4' }), null, 'explicit non-Claude model is a target')
+  assert.equal(P.claudeProviderTargetRefusal({ provider: 'anthropic' }), null, 'built-in path is never refused')
+  assert.ok(P.addProviderModel({ id: blank.id, model: 'deepseek/v4' }).ok)
+  assert.equal(P.claudeProviderTargetRefusal({ provider: blank.id }), null, 'configured row model is a target')
+  P.removeProvider(blank.id)
 })

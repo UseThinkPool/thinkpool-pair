@@ -3,7 +3,7 @@
 // No creds / no network. Feature: docs/00 — GLM ctx meter ran past 100% (Max
 // 2026-07-04); the SDK's maxTokens is for the wrong model over ANTHROPIC_BASE_URL.
 import assert from 'node:assert'
-import { correctContext, windowForModel, envContextMax, isClaudeModel } from './context-windows.mjs'
+import { correctContext, contextUsageFromSdk, contextControlLine, windowForModel, envContextMax, isClaudeModel } from './context-windows.mjs'
 
 const NO_ENV = {}
 
@@ -149,5 +149,111 @@ assert.strictEqual(correctContext(undefined, NO_ENV), undefined, 'undefined ctx 
   assert.strictEqual(out.max, 200_000, 'max corrected without used')
   assert.strictEqual(out.over, false)
 }
+
+// ── getContextUsage(): measure Claude against autoCompactThreshold when enabled ──
+// Captured 2026-12-22 with Agent SDK 0.3.354 against a resumed COPY of room
+// aa9dac33's session (no model turn, live room untouched). The 400k reading was
+// forced with CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000. autoWindowAhead was absent.
+const CAPTURED_1M = {
+  totalTokens: 366_511,
+  maxTokens: 1_000_000,
+  rawMaxTokens: 1_000_000,
+  autoCompactThreshold: 967_000,
+  isAutoCompactEnabled: true,
+  autocompactSource: 'model-default',
+  autoWindowAhead: null,
+  percentage: 37,
+  model: 'claude-opus-5-6',
+}
+const CAPTURED_400K = {
+  totalTokens: 366_511,
+  maxTokens: 400_000,
+  rawMaxTokens: 400_000,
+  autoCompactThreshold: 367_000,
+  isAutoCompactEnabled: true,
+  autocompactSource: 'env',
+  autoWindowAhead: null,
+  percentage: 92,
+  model: 'claude-opus-5-6',
+}
+// Captured with the same forced 400k window on a fresh context (the shape the
+// SDK returns just after compaction clears the conversation to low occupancy).
+const CAPTURED_POST_COMPACT = {
+  totalTokens: 24_620,
+  maxTokens: 400_000,
+  rawMaxTokens: 400_000,
+  autoCompactThreshold: 367_000,
+  isAutoCompactEnabled: true,
+  autocompactSource: 'env',
+  autoWindowAhead: null,
+  percentage: 6,
+  model: 'claude-opus-5-6',
+}
+
+{
+  // Default 1M window: 100% is the 967k compaction threshold, not the 1M limit.
+  const out = contextUsageFromSdk(CAPTURED_1M, NO_ENV)
+  assert.deepStrictEqual(out, {
+    used: 366_511, max: 967_000, pct: 38, model: 'claude-opus-5-6', autoCompact: true,
+  })
+}
+{
+  // Forced 400k window: 366,511 tokens is at the 367k compaction threshold.
+  const out = contextUsageFromSdk(CAPTURED_400K, NO_ENV)
+  assert.deepStrictEqual(out, {
+    used: 366_511, max: 367_000, pct: 100, model: 'claude-opus-5-6', autoCompact: true,
+  })
+}
+{
+  // Just after compaction: the same threshold applies to the low new occupancy.
+  const out = contextUsageFromSdk(CAPTURED_POST_COMPACT, NO_ENV)
+  assert.deepStrictEqual(out, {
+    used: 24_620, max: 367_000, pct: 7, model: 'claude-opus-5-6', autoCompact: true,
+  })
+}
+{
+  // Auto-compact disabled: keep the previous maxTokens / percentage calculation.
+  const out = contextUsageFromSdk({ ...CAPTURED_400K, isAutoCompactEnabled: false }, NO_ENV)
+  assert.deepStrictEqual(out, {
+    used: 366_511, max: 400_000, pct: 92, model: 'claude-opus-5-6',
+  })
+}
+{
+  // Missing threshold: same fallback even if the enabled flag is true.
+  const out = contextUsageFromSdk({ ...CAPTURED_400K, autoCompactThreshold: undefined }, NO_ENV)
+  assert.deepStrictEqual(out, {
+    used: 366_511, max: 400_000, pct: 92, model: 'claude-opus-5-6',
+  })
+}
+{
+  // Non-Claude BYOK model: must use its own known window, never Claude's 367k threshold.
+  const out = contextUsageFromSdk({ ...CAPTURED_400K, model: 'deepseek-v4.1-flash' }, NO_ENV)
+  assert.strictEqual(out.max, 1_048_576, 'non-Claude map still wins')
+  assert.strictEqual(out.pct, 35, 'pct recomputed on real BYOK window')
+  assert.equal('autoCompact' in out, false, 'no Claude auto-compact marker on BYOK')
+}
+{
+  // Explicit operator override still wins and does not claim auto-compact.
+  const out = contextUsageFromSdk(CAPTURED_POST_COMPACT, { TP_CONTEXT_MAX: '80000' })
+  assert.strictEqual(out.max, 80_000)
+  assert.strictEqual(out.pct, 31)
+  assert.equal('autoCompact' in out, false, 'override supersedes the compaction threshold')
+}
+assert.strictEqual(contextUsageFromSdk(null, NO_ENV), null, 'null SDK usage → null')
+
+// ── /context control line: legacy ctx keeps old wording; new ctx names auto-compaction ──
+assert.strictEqual(
+  contextControlLine(null),
+  'Context usage unavailable until the runtime reports a completed turn',
+)
+assert.strictEqual(
+  contextControlLine({ used: 322_308, max: 400_000, pct: 81, model: 'claude-opus-5-6' }),
+  'Context \u00b7 322,308 / 400,000 tokens (81%)',
+  'older stored usage without autoCompact still renders',
+)
+assert.strictEqual(
+  contextControlLine({ used: 366_511, max: 367_000, pct: 100, model: 'claude-opus-5-6', autoCompact: true }),
+  'Auto-compact progress \u00b7 366,511 / 367,000 tokens (100%)',
+)
 
 console.log('test-context-windows: all assertions passed ✓')

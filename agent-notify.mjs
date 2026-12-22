@@ -136,7 +136,14 @@ export function createPermNotifier({
       cards.set(id, rec)
     },
     resolve: settle,
-    clearAll() { for (const id of [...cards.keys()]) settle(id) },
+    // `keep` lets a soft drain (turn end, Stop, plan mode) leave still-live
+    // optional cards armed: clearAll({ keep: Set<id> }).
+    clearAll({ keep } = {}) {
+      const kept = keep instanceof Set ? keep : new Set(keep ? [...keep] : [])
+      for (const id of [...cards.keys()]) {
+        if (!kept.has(id)) settle(id)
+      }
+    },
     // test/debug introspection only
     size: () => cards.size,
     fired: (id) => !!cards.get(id)?.fired,

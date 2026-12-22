@@ -719,6 +719,56 @@ test('a cold Hermes tab selects Plan before its first ACP policy is constructed'
   session.end()
 })
 
+test('opening Hermes in ask, auto-accept, plan and bypass reaches the runtime in the matching mode', async () => {
+  const cases = [
+    ['default', 'dont_ask', 'default'],
+    ['acceptEdits', 'default', 'accept_edits'],
+    ['plan', 'dont_ask', 'default'],
+    ['bypassPermissions', 'default', 'dont_ask'],
+  ]
+  for (const [mode, initialAcpMode, expectedAcpMode] of cases) {
+    const calls = []
+    let currentModeId = initialAcpMode
+    class ModeBootClient {
+      constructor(options) { this.options = options; this.alive = false }
+      start() { this.alive = true }
+      async request(method, params) {
+        calls.push({ method, params })
+        if (method === 'initialize') return { protocolVersion: 1, agentCapabilities: {} }
+        if (method === 'session/new') return {
+          sessionId: `boot-${mode}`,
+          models: { currentModelId: 'm', availableModels: [] },
+          modes: { currentModeId, availableModes: [{ id: 'default' }, { id: 'accept_edits' }, { id: 'dont_ask' }] },
+        }
+        if (method === 'session/prompt') {
+          const text = params.prompt?.map((block) => block.text || '').join('\n') || ''
+          if (text === '/tools') {
+            this.options.onNotification('session/update', { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'read_file search_files' } } })
+            return { stopReason: 'end_turn' }
+          }
+          return { stopReason: 'end_turn' }
+        }
+        if (method === 'session/set_mode') { currentModeId = params.modeId; return {} }
+        return {}
+      }
+      notify() { return Promise.resolve() }
+      end() { this.alive = false }
+    }
+    const events = []
+    const session = startHermesSession({
+      cwd: process.cwd(), mode, lazy: true,
+      clientFactory: (options) => new ModeBootClient(options),
+      onEvent: (event) => events.push(event),
+    })
+    session.sendTurn('hello')
+    await waitFor(() => events.some((event) => event.kind === 'result'))
+    const setMode = calls.find((call) => call.method === 'session/set_mode')
+    assert.equal(setMode?.params.modeId, expectedAcpMode, `${mode} boot set_mode`)
+    assert.equal(currentModeId, expectedAcpMode, `${mode} native mode after boot`)
+    session.end()
+  }
+})
+
 test('Hermes Plan keeps paired-room reads but strips every peer write and lifecycle action', async () => {
   const events = []
   class PeerPlanClient {
@@ -1221,6 +1271,12 @@ test('Hermes update_profile is auto-allowed like Claude under either MCP name fo
     return { outcome, cards }
   }
   for (const title of ['mcp_thinkpool_update_profile', 'mcp__thinkpool__update_profile']) {
+    assert.deepEqual(await run({ title }), { outcome: { outcome: { outcome: 'selected', optionId: 'allow_once' } }, cards: 0 }, title)
+    assert.deepEqual(await run({ title, mode: 'plan' }), { outcome: { outcome: { outcome: 'cancelled' } }, cards: 0 }, `${title} in plan`)
+  }
+  // propose_profile only records a pending Remember this? offer; it never writes,
+  // so it is auto-allowed like update_profile and still cancelled in plan mode.
+  for (const title of ['mcp_thinkpool_propose_profile', 'mcp__thinkpool__propose_profile']) {
     assert.deepEqual(await run({ title }), { outcome: { outcome: { outcome: 'selected', optionId: 'allow_once' } }, cards: 0 }, title)
     assert.deepEqual(await run({ title, mode: 'plan' }), { outcome: { outcome: { outcome: 'cancelled' } }, cards: 0 }, `${title} in plan`)
   }

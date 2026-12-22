@@ -1,14 +1,22 @@
 /* ─────────────────────────────────────────────────────────────
-   context-windows — correct the /code context meter for non-Claude BYOK models.
+   context-windows — correct the /code context meter for model-specific windows.
 
    The Claude Agent SDK computes its context-usage meter
-   (getContextUsage → { totalTokens, maxTokens, percentage }) from the model
-   STRING it believes it is talking to. When a user bridges a NON-Claude model
-   in over an Anthropic-compatible endpoint (ANTHROPIC_BASE_URL — GLM, DeepSeek,
-   Kimi, Qwen, … via OpenRouter or a provider's own compat endpoint), the SDK's
-   maxTokens is for the WRONG model, so the meter fills at the wrong rate and can
-   shoot past 100% (Max, 2026-07-04: GLM-4.6 "runs up to 100 and goes past pretty
-   fast").
+   (getContextUsage → { totalTokens, maxTokens, rawMaxTokens, percentage,
+   autoCompactThreshold, isAutoCompactEnabled, autocompactSource }) from the
+   model STRING it believes it is talking to. When a user bridges a NON-Claude
+   model in over an Anthropic-compatible endpoint (ANTHROPIC_BASE_URL — GLM,
+   DeepSeek, Kimi, Qwen, … via OpenRouter or a provider's own compat endpoint),
+   the SDK's maxTokens is for the WRONG model, so the meter fills at the wrong
+   rate and can shoot past 100% (Max, 2026-07-04: GLM-4.6 "runs up to 100 and
+   goes past pretty fast").
+
+   On Claude models auto-compaction can also set a lower active window than the
+   model's nominal context. When the SDK reports autoCompactThreshold and
+   auto-compaction is enabled, measure room usage against that threshold so 100%
+   means compaction is due, and mark the ctx with autoCompact:true so surfaces
+   label it as progress toward auto-compaction rather than the model's full
+   window. This applies only to Claude ids; BYOK models keep their own window.
 
    This is a DISPLAY-ONLY correction applied on the bridge's EMIT path: we
    override the emitted { max, pct, over } using the real window for the reported
@@ -75,7 +83,56 @@ export function envContextMax(env = process.env) {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : null
 }
 
-// Correct a raw ctx object from the SDK's getContextUsage().
+// Convert the SDK's getContextUsage() response into the room's ctx shape.
+// For Claude models with auto-compaction enabled, max is the threshold and
+// autoCompact:true marks the percentage as progress toward compaction. All
+// other cases keep the previous maxTokens / percentage calculation, followed
+// by the existing non-Claude BYOK corrections and TP_CONTEXT_MAX override.
+export function contextUsageFromSdk(c, env = process.env) {
+  if (!c || typeof c !== 'object') return null
+  const used = Number.isFinite(Number(c.totalTokens)) ? Number(c.totalTokens) : undefined
+  const rawPct = Number(c.percentage)
+  const override = envContextMax(env)
+  const threshold = Number(c.autoCompactThreshold)
+  const autoCompact = override == null
+    && isClaudeModel(c.model)
+    && c.isAutoCompactEnabled === true
+    && Number.isFinite(threshold) && threshold > 0
+  const maxTokens = Number(c.maxTokens)
+  const max = autoCompact
+    ? threshold
+    : (Number.isFinite(maxTokens) ? maxTokens : undefined)
+  const pct = autoCompact
+    ? (Number.isFinite(used) && max > 0
+      ? Math.round((used / max) * 100)
+      : (Number.isFinite(rawPct) ? Math.round(rawPct) : undefined))
+    : (Number.isFinite(rawPct)
+      ? Math.round(rawPct)
+      : (Number.isFinite(used) && Number.isFinite(max) && max > 0
+        ? Math.round((used / max) * 100)
+        : undefined))
+  const ctx = {
+    used,
+    max,
+    pct,
+    model: c.model,
+    ...(autoCompact ? { autoCompact: true } : {}),
+  }
+  return correctContext(ctx, env)
+}
+
+// /context control-line copy for a stored ctx. Legacy ctx (no autoCompact)
+// keeps the exact old wording; new auto-compact ctx names its progress.
+export function contextControlLine(ctx) {
+  if (!ctx?.max) return 'Context usage unavailable until the runtime reports a completed turn'
+  const used = Number(ctx.used || 0)
+  const max = Number(ctx.max)
+  const pct = ctx.pct ?? Math.round((used / max) * 100)
+  const label = ctx.autoCompact === true ? 'Auto-compact progress' : 'Context'
+  return `${label} \u00b7 ${used.toLocaleString('en-US')} / ${max.toLocaleString('en-US')} tokens (${pct}%)`
+}
+
+// Correct a normalized ctx object from contextUsageFromSdk().
 //
 //   raw: { used, max, pct, model }   (any field may be missing)
 //   env: process.env-like            (for the TP_CONTEXT_MAX override)

@@ -42,6 +42,7 @@ export const CODE_EVENT_REGISTRY = Object.freeze({
   assistant: P,
   tool_result: P,
   note: P,
+  'profile-saved': P,
   pool: P,
   chat: P,
   whisper: P,

@@ -7,7 +7,7 @@ import { CODE_EVENT_KINDS, EVENT_CLASS, boundedRecoveryCodeEvent, classifyCodeEv
 
 const CURRENT_KINDS_BY_CLASS = Object.freeze({
   [EVENT_CLASS.VOLATILE_PRESENCE]: ['active-status', 'assistant_stream', 'capabilities', 'compact', 'effort', 'mode', 'model-switch', 'models', 'stalled', 'suggestion', 'system', 'thinking_tokens', 'update-available', 'usage'],
-  [EVENT_CLASS.REPLAYABLE_PROGRESS]: ['assistant', 'chat', 'compaction', 'note', 'pool', 'recap', 'side-handback', 'side-started', 'tool_result', 'voice-brief', 'voice-brief-delete', 'whisper', 'you'],
+  [EVENT_CLASS.REPLAYABLE_PROGRESS]: ['assistant', 'chat', 'compaction', 'note', 'pool', 'profile-saved', 'recap', 'side-handback', 'side-started', 'tool_result', 'voice-brief', 'voice-brief-delete', 'whisper', 'you'],
   [EVENT_CLASS.REPLAYABLE_COMMAND]: ['answer', 'clear', 'control', 'propose', 'propose-done', 'queue-add', 'queue-cancel', 'repo-search'],
   [EVENT_CLASS.DURABLE_DELIVERY_EVIDENCE]: ['continuation', 'error', 'flow-review-receipt', 'image', 'mockup', 'needs-input', 'needs-resolved', 'result', 'turn-done'],
 })

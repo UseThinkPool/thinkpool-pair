@@ -12,6 +12,18 @@ import { appendCurrentPersonRequest, buildCheckpointFromLog, buildRecapFromLog, 
 const you = (text) => ({ kind: 'you', text })
 const bot = (...texts) => ({ kind: 'assistant', blocks: texts.map((t) => ({ type: 'text', text: t })) })
 
+test('visible work turns prefer the full last reply over the clipped banner resultText', () => {
+  const full = 'The cache misses because the lockfile hash is computed before the patch step.\n\nThree causes exist: 1. The patch step rewrites the lockfile. 2. The hash runs before patching. 3. Restoring the old order removed the miss. The handoff stays complete so the main lane does not need to reopen the side lane for routine detail.'
+  const turns = visibleWorkTurnsFromLog([
+    { kind: 'you', text: 'Why does the build cache miss on CI?' },
+    bot(full),
+    { kind: 'result', subtype: 'success', resultText: full.replace(/\s+/g, ' ').trim().slice(0, 200) },
+  ])
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0].outcome, full)
+  assert.ok(turns[0].outcome.length > 200)
+})
+
 test('visible work turns include pasted person prompts and only the settled final reply', () => {
   const turns = visibleWorkTurnsFromLog([
     { kind: 'you', text: '', pastes: [{ text: 'Build the complete feature.' }] },

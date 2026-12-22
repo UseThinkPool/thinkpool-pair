@@ -110,10 +110,10 @@ test('every runtime reads current terminal image attachments directly', () => {
 
 test('shared thinkpool contract routes every room capability and honors explicit steering', () => {
   assert.match(THINKPOOL_PROMPT_BUNDLE.hash, /^[a-f0-9]{64}$/)
-  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 54)
+  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 55)
   assert.deepEqual(THINKPOOL_ROUTED_TOOLS, [
     'read_terminal', 'list_sessions', 'read_session', 'search_past_work', 'list_briefs', 'search_briefs', 'read_brief',
-    'read_profile', 'update_profile', 'read_mcp_flight_recorder', 'project_intelligence', 'post_to_terminal', 'post_to_session', 'propose_skill',
+    'read_profile', 'update_profile', 'propose_profile', 'read_mcp_flight_recorder', 'project_intelligence', 'post_to_terminal', 'post_to_session', 'propose_skill',
     'attach_file',
     'list_automations', 'read_automation', 'create_automation', 'update_automation',
     'pause_automation', 'resume_automation', 'delete_automation',
@@ -122,9 +122,10 @@ test('shared thinkpool contract routes every room capability and honors explicit
     'read_review_file', 'run_review_check',
   ])
   const triggeredOnly = new Set(THINKPOOL_CAPABILITY_ROUTES.filter((route) => route.scope === 'triggered').flatMap((route) => route.tools))
-  assert.deepEqual([...triggeredOnly], ['read_profile', 'update_profile', 'propose_skill'])
+  assert.deepEqual([...triggeredOnly], ['read_profile', 'update_profile', 'propose_profile', 'propose_skill'])
   assert.match(buildThinkPoolTurnGuidance({ text: 'Remember that I am 196 cm tall', promptIndex: 3 }), /personal-profile: .*update_profile/)
-  assert.doesNotMatch(buildThinkPoolTurnGuidance({ text: 'Fix the API timeout.', promptIndex: 3 }), /read_profile|update_profile/)
+  assert.match(buildThinkPoolTurnGuidance({ text: 'Remember that I am 196 cm tall', promptIndex: 3 }), /personal-profile: .*propose_profile/)
+  assert.doesNotMatch(buildThinkPoolTurnGuidance({ text: 'Fix the API timeout.', promptIndex: 3 }), /read_profile|update_profile|propose_profile/)
   for (const toolName of THINKPOOL_ROUTED_TOOLS) {
     if (triggeredOnly.has(toolName)) assert.doesNotMatch(THINKPOOL_AGENT_CONTRACT, new RegExp(`\\b${toolName}\\b`), `${toolName} is triggered-only and must not spend the base prompt`)
     else assert.match(THINKPOOL_AGENT_CONTRACT, new RegExp(`\\b${toolName}\\b`))
@@ -326,7 +327,7 @@ test('both top-level openers expose every supported runtime without weakening re
 
 test('worker routing names connected Anthropic-compatible providers and rejects unknown references', () => {
   const bridge = fs.readFileSync(new URL('./bridge.mjs', import.meta.url), 'utf8')
-  assert.match(bridge, /const registeredProviderChoices = \(\) => announceProviders\(\)/)
+  assert.match(bridge, /const registeredProviderChoices = \(\) => providerChoiceLabels\(announceProviders\(\)\)/)
   assert.match(bridge, /resolveProviderRef\(args\.provider\)/)
   assert.match(bridge, /Unknown registered provider/)
   assert.match(bridge, /built-in Claude login was not used/)

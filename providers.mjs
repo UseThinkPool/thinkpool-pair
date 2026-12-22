@@ -43,6 +43,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { claudeish } from './event-id.mjs'
+import { normalizeProviderLabel, resolveProviderLabel } from './provider-label.mjs'
 import {
   DEFAULT_RESILIENCE_POLICY,
   resilienceProjection,
@@ -60,7 +61,7 @@ export const BUILTIN_ID = 'anthropic'
 function ensureDir() { try { fs.mkdirSync(DIR, { recursive: true, mode: 0o700 }) } catch { /* noop */ } }
 
 // ── registry load / save ───────────────────────────────────────────────
-/** @returns {Array<{id:string,name:string,baseUrl:string,model?:string,key:string,addedAt:number,resilience?:object}>} */
+/** @returns {Array<{id:string,name:string,provider?:string|null,baseUrl:string,model?:string,key:string,addedAt:number,resilience?:object}>} */
 export function loadProviders() {
   try {
     const arr = JSON.parse(fs.readFileSync(REG_FILE, 'utf8'))
@@ -193,7 +194,7 @@ function validate({ name, baseUrl, key }) {
 }
 
 /**
- * Append a provider. `fields` = {name, baseUrl, model?, key} (already unsealed).
+ * Append a provider. `fields` = {name, provider?, baseUrl, model?, key} (already unsealed).
  * @returns {{ok:true,id:string} | {ok:false,error:string}}
  */
 export function addProvider(fields) {
@@ -201,14 +202,50 @@ export function addProvider(fields) {
   if (err) return { ok: false, error: err }
   const arr = loadProviders()
   const id = crypto.randomUUID()
-  arr.push({
+  const baseUrl = String(fields.baseUrl).trim()
+  const next = {
     id,
     name: String(fields.name).trim(),
-    baseUrl: String(fields.baseUrl).trim(),
+    provider: resolveProviderLabel({ provider: fields.provider, baseUrl }),
+    baseUrl,
     model: fields.model ? String(fields.model).trim() : undefined,
     key: fields.key ? String(fields.key).trim() : '',   // '' = keyless local provider
     addedAt: Date.now(),
-  })
+  }
+  const nextModel = next.model || ''
+  const nextGroup = providerGroup(next)
+  const sameGroup = arr.filter((p) => providerGroup(p) === nextGroup)
+
+  // Re-adding a key that is already on the bridge without a model is a silent
+  // no-op that would otherwise leave an invisible blank row behind.
+  if (!nextModel) {
+    if (sameGroup.length) return { ok: false, error: 'this key is already on the bridge' }
+    arr.push(next)
+    saveProviders(arr)
+    return { ok: true, id }
+  }
+
+  if (sameGroup.some((p) => String(p.model || '').trim() === nextModel)) {
+    return { ok: false, error: `${nextModel} is already registered on this provider` }
+  }
+
+  // A key that was added without a model already owns its row. Re-adding it
+  // with a first model fills that row, just like addProviderModel does.
+  const emptyRow = sameGroup.find((p) => !String(p.model || '').trim())
+  if (emptyRow) {
+    const providerLabel = next.provider || resolveProviderLabel({ provider: emptyRow.provider, baseUrl: emptyRow.baseUrl })
+    const defaultPrefix = providerLabel || brandOf(emptyRow.name || next.name)
+    const incomingName = next.name
+    emptyRow.model = nextModel
+    if (providerLabel) emptyRow.provider = providerLabel
+    emptyRow.name = incomingName && incomingName.toLocaleLowerCase() !== defaultPrefix.toLocaleLowerCase()
+      ? incomingName
+      : defaultModelRowName(defaultPrefix, emptyRow.name || next.name, nextModel)
+    saveProviders(arr)
+    return { ok: true, id: emptyRow.id }
+  }
+
+  arr.push(next)
   saveProviders(arr)
   return { ok: true, id }
 }
@@ -236,17 +273,35 @@ export function addProviderModel({ id, model, name } = {}) {
   if (!src) return { ok: false, error: 'no such provider' }
 
   const nextModel = String(model).trim()
-  // An endpoint+model pair is the identity of a row — a second row for the same
-  // pair would render as a duplicate menu entry that switches to nothing new.
-  if (arr.some((p) => p.baseUrl === src.baseUrl && (p.model || '') === nextModel)) {
+  const srcGroup = providerGroup(src)
+  const srcProvider = resolveProviderLabel({ provider: src.provider, baseUrl: src.baseUrl })
+  // An endpoint+key+model triple is the identity of a row. Two different keys
+  // on the same endpoint are different providers, so the same model is allowed
+  // on each; a second row on the SAME key would switch to nothing new.
+  if (arr.some((p) => providerGroup(p) === srcGroup && String(p.model || '').trim() === nextModel)) {
     return { ok: false, error: `${nextModel} is already registered on this provider` }
   }
 
-  const nextName = (name && String(name).trim()) || `${brandOf(src.name)} ${nextModel}`.trim()
+  const explicitName = name && String(name).trim()
+
+  // A key added with no model yet already owns a row for this group. The first
+  // model fills that row instead of leaving a blank row beside a clone.
+  const emptyRow = arr.find((p) => providerGroup(p) === srcGroup && !String(p.model || '').trim())
+  if (emptyRow) {
+    const providerLabel = srcProvider || resolveProviderLabel({ provider: emptyRow.provider, baseUrl: emptyRow.baseUrl })
+    emptyRow.model = nextModel
+    if (providerLabel) emptyRow.provider = providerLabel
+    emptyRow.name = explicitName || defaultModelRowName(providerLabel, src.name || emptyRow.name, nextModel)
+    saveProviders(arr)
+    return { ok: true, id: emptyRow.id }
+  }
+
+  const nextName = explicitName || defaultModelRowName(srcProvider, src.name, nextModel)
   const newId = crypto.randomUUID()
   arr.push({
     id: newId,
     name: nextName,
+    provider: srcProvider,
     baseUrl: src.baseUrl,   // copied host-side
     model: nextModel,
     key: src.key,           // copied host-side — never re-sent by the client
@@ -267,6 +322,10 @@ export function addProviderModel({ id, model, name } = {}) {
 function brandOf(name) {
   const first = String(name || '').trim().split(/\s+/)[0]
   return first || 'Provider'
+}
+
+function defaultModelRowName(providerLabel, fallbackName, model) {
+  return `${providerLabel || brandOf(fallbackName)} ${model}`.trim()
 }
 
 /**
@@ -386,18 +445,67 @@ export function listProviders() {
   const custom = loadProviders().map((p) => ({
     id: p.id,
     name: p.name,
+    provider: resolveProviderLabel({ provider: p.provider, baseUrl: p.baseUrl }),
     model: p.model || null,
     group: providerGroup(p),
     keyHint: keyHint(p.key),
     resilience: resilienceProjection(p.resilience),
   }))
-  return [{ id: BUILTIN_ID, name: 'Anthropic (Claude)', model: null, group: BUILTIN_ID, keyHint: null, resilience: null }, ...custom]
+  return [{ id: BUILTIN_ID, name: 'Anthropic (Claude)', provider: 'Anthropic', model: null, group: BUILTIN_ID, keyHint: null, resilience: null }, ...custom]
+}
+
+/** Resolvable choices for the agents' provider parameter. A key without a
+ *  configured model cannot run a lane, so it is never offered as a choice. Each
+ *  label is unique and resolves back to its row through resolveProviderRef(). */
+export function providerChoiceEntries(providers = announceProviders()) {
+  const rows = (Array.isArray(providers) ? providers : [])
+    .filter((p) => p && p.id !== BUILTIN_ID && String(p.model || '').trim())
+  const candidates = rows.map((p) => {
+    const model = String(p.model).trim()
+    const explicit = resolveProviderLabel({ provider: p.provider, baseUrl: p.baseUrl })
+    const base = explicit || String(p.name || '').trim() || String(p.id).trim()
+    const name = String(p.name || '').trim()
+    return {
+      id: p.id,
+      primary: `${base} (${model})`,
+      byName: name ? `${name} (${model})` : null,
+    }
+  })
+  const counts = new Map()
+  for (const c of candidates) {
+    const key = c.primary.toLocaleLowerCase()
+    counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  const used = new Set()
+  return candidates.map((c) => {
+    let label = c.primary
+    if (counts.get(label.toLocaleLowerCase()) > 1 && c.byName) label = c.byName
+    if (used.has(label.toLocaleLowerCase())) {
+      const suffix = String(c.id).slice(0, 8)
+      let attempt = `${c.primary} [${suffix}]`
+      let n = 1
+      while (used.has(attempt.toLocaleLowerCase())) attempt = `${c.primary} [${suffix}-${n++}]`
+      label = attempt
+    }
+    used.add(label.toLocaleLowerCase())
+    return { id: c.id, label }
+  })
+}
+
+export function providerChoiceLabels(providers = announceProviders()) {
+  return providerChoiceEntries(providers).map((entry) => entry.label).join(', ')
 }
 
 /** Name-only projection for the announce/presence payload — NO key, NO baseUrl. */
 export function announceProviders() {
-  const custom = loadProviders().map((p) => ({ id: p.id, name: p.name, model: p.model || null, group: providerGroup(p) }))
-  return [{ id: BUILTIN_ID, name: 'Anthropic (Claude)', model: null, group: BUILTIN_ID }, ...custom]
+  const custom = loadProviders().map((p) => ({
+    id: p.id,
+    name: p.name,
+    provider: resolveProviderLabel({ provider: p.provider, baseUrl: p.baseUrl }),
+    model: p.model || null,
+    group: providerGroup(p),
+  }))
+  return [{ id: BUILTIN_ID, name: 'Anthropic (Claude)', provider: 'Anthropic', model: null, group: BUILTIN_ID }, ...custom]
 }
 
 /**
@@ -414,11 +522,28 @@ export function resolveProviderRef(ref) {
   const exact = providers.find((provider) => provider.id === raw)
   if (exact) return exact.id
   const needle = raw.toLocaleLowerCase()
-  const matches = providers.filter((provider) => (
-    String(provider.name || '').trim().toLocaleLowerCase() === needle
-    || String(provider.model || '').trim().toLocaleLowerCase() === needle
-  ))
-  return matches.length === 1 ? matches[0].id : null
+  const matches = new Set()
+
+  // Every choice string providerChoiceLabels() emits resolves back to its row.
+  for (const entry of providerChoiceEntries(providers)) {
+    if (entry.label.toLocaleLowerCase() === needle) matches.add(entry.id)
+  }
+
+  // The provider label itself resolves when exactly one row WITH A MODEL has it.
+  for (const provider of providers) {
+    if (!String(provider.model || '').trim()) continue
+    const label = resolveProviderLabel({ provider: provider.provider, baseUrl: provider.baseUrl })
+    if (label && label.toLocaleLowerCase() === needle) matches.add(provider.id)
+  }
+
+  // Legacy exact name / model references stay supported, still fail-closed on ambiguity.
+  for (const provider of providers) {
+    if (
+      String(provider.name || '').trim().toLocaleLowerCase() === needle
+      || String(provider.model || '').trim().toLocaleLowerCase() === needle
+    ) matches.add(provider.id)
+  }
+  return matches.size === 1 ? [...matches][0] : null
 }
 
 /**
@@ -431,7 +556,9 @@ export function resolveProviderRef(ref) {
  */
 export function providerNameMap() {
   const m = {}
-  for (const p of loadProviders()) if (p?.id && p.id !== BUILTIN_ID) m[p.id] = p.name
+  for (const p of loadProviders()) {
+    if (p?.id && p.id !== BUILTIN_ID) m[p.id] = resolveProviderLabel({ provider: p.provider, baseUrl: p.baseUrl }) || p.name
+  }
   return m
 }
 
@@ -505,4 +632,21 @@ export function effectiveLaneModel({ provider, model, configuredModel } = {}) {
   if (model && model === configuredModel) return model
   if (model && !claudeish(model)) return model
   return configuredModel || undefined
+}
+
+
+/**
+ * An agent-opened Claude lane bound to a custom provider must have a model
+ * target. A model-less key plus no explicit (or inheritable non-Claude) model
+ * would otherwise start with no target. Return a clear refusal, or null when
+ * the lane is safe to open.
+ */
+export function claudeProviderTargetRefusal({ provider, model } = {}) {
+  if (!provider || provider === BUILTIN_ID) return null
+  const row = loadProviders().find((p) => p?.id === provider)
+  if (!row) return null
+  const target = effectiveLaneModel({ provider, model, configuredModel: row.model || null })
+  if (target) return null
+  const label = resolveProviderLabel({ provider: row.provider, baseUrl: row.baseUrl }) || row.name || String(provider).slice(0, 8)
+  return `Provider “${label}” has no model configured. Add a model to this key on the bridge, or pass an explicit model. No terminal was opened.`
 }

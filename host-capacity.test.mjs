@@ -12,6 +12,9 @@ test('host capacity counts parent and worker lanes across rooms in one pool', ()
   assert.equal(held.ok, false)
   assert.equal(held.code, 'host_capacity')
   assert.match(held.reason, /3 live agent runtimes/)
+  assert.match(held.reason, /Nothing was queued/)
+  assert.match(held.reason, /Close a running lane, then try again/)
+  assert.doesNotMatch(held.reason, /resumes when capacity returns/i)
 })
 
 test('duplicate admission is idempotent and room exit releases every lease', () => {

@@ -147,6 +147,13 @@ export function startAntigravitySession({
   let activeTurnId = 0
   let modelSwitchPending = false
   let bootCancelled = false
+  // agy's native mode is only plan vs default; approval policy is owned by the
+  // bridge from activeMode. Every session/prompt waits until agy's native mode
+  // matches antigravityAcpMode(activeMode), draining set_mode calls still in
+  // flight from an earlier switch or from boot.
+  let appliedAcpMode = null
+  let availableAcpModes = new Set()
+  let acpModeQueue = Promise.resolve()
   let retireClient = () => {}
   const abortedTurns = new Set()
   const selectRoomContext = createRoomContextSelector(roomContext)
@@ -205,8 +212,8 @@ export function startAntigravitySession({
   async function boot() {
     if (ended) throw new Error('Antigravity session is closed')
     if (crashed) throw new Error('Antigravity ACP process crashed; this lane must be restarted before sending another turn')
-    if (client?.alive && mapper) return
     if (starting) return starting
+    if (started && client?.alive && mapper) return
     const gate = typeof admitStart === 'function' ? admitStart() : { ok: true }
     if (gate?.ok === false) throw new Error(gate.reason || 'Host memory is critically low. This Antigravity runtime was not started.')
     starting = (async () => {
@@ -275,8 +282,13 @@ export function startAntigravitySession({
         await client.request('session/set_model', { sessionId, modelId: activeModel }, SESSION_TIMEOUT_MS)
       }
       const acpMode = antigravityAcpMode(activeMode)
-      if (state?.modes?.availableModes?.some((item) => item.id === acpMode) && state.modes.currentModeId !== acpMode) {
+      const currentAcpMode = state?.modes?.currentModeId || null
+      availableAcpModes = new Set((state?.modes?.availableModes || []).map((item) => item?.id).filter(Boolean))
+      if (availableAcpModes.has(acpMode) && currentAcpMode !== acpMode) {
         await client.request('session/set_mode', { sessionId, modeId: acpMode }, SESSION_TIMEOUT_MS)
+        appliedAcpMode = acpMode
+      } else {
+        appliedAcpMode = currentAcpMode || acpMode
       }
       const publishedModels = state?.models ? { ...state.models, currentModelId: activeModel } : { currentModelId: activeModel, availableModels: [] }
       // The bridge owns the lane's mode vocabulary; never publish agy's ids
@@ -335,6 +347,46 @@ export function startAntigravitySession({
     return blocks
   }
 
+  function queueAcpModeSet(target, { silent = false } = {}) {
+    const run = async () => {
+      if (ended || crashed || !started || !client?.alive || !sessionId) {
+        return { ok: false, error: new Error('Antigravity session is not available for a mode switch') }
+      }
+      if (appliedAcpMode === target) return { ok: true }
+      if (availableAcpModes.size && !availableAcpModes.has(target)) {
+        const error = new Error(`Antigravity native mode ${target} is unavailable`)
+        if (!silent && !ended) emit({ kind: 'error', message: `Antigravity mode switch failed: ${error.message}`, recoverable: true })
+        return { ok: false, error }
+      }
+      try {
+        await client.request('session/set_mode', { sessionId, modeId: target }, SESSION_TIMEOUT_MS)
+        appliedAcpMode = target
+        return { ok: true }
+      } catch (error) {
+        if (!silent && !ended) emit({ kind: 'error', message: `Antigravity mode switch failed: ${error?.message || error}`, recoverable: true })
+        return { ok: false, error }
+      }
+    }
+    const result = acpModeQueue.then(run, run)
+    acpModeQueue = result.then(() => undefined, () => undefined)
+    return result
+  }
+
+  async function ensureAcpModeForPrompt(turnId) {
+    for (let attempts = 0; attempts < 16; attempts += 1) {
+      await acpModeQueue
+      if (abortedTurns.has(turnId) || ended) return false
+      if (crashed || !client?.alive || !sessionId) throw new Error('Antigravity ACP session is unavailable before the turn')
+      const desired = antigravityAcpMode(activeMode)
+      if (desired === appliedAcpMode) return true
+      const result = await queueAcpModeSet(desired, { silent: true })
+      if (!result?.ok) throw new Error(`Antigravity mode switch failed: ${result?.error?.message || result?.error || 'unknown error'}`)
+      if (abortedTurns.has(turnId) || ended) return false
+      if (antigravityAcpMode(activeMode) === desired) return true
+    }
+    throw new Error('Antigravity mode switch did not settle before the turn')
+  }
+
   async function runPrompt(text, options, { turnId, promptIndex, forceFull }) {
     try { await boot() }
     catch (error) {
@@ -342,6 +394,13 @@ export function startAntigravitySession({
       throw error
     }
     if (abortedTurns.has(turnId)) return
+    try {
+      if (!(await ensureAcpModeForPrompt(turnId))) return
+    } catch (error) {
+      if (abortedTurns.has(turnId)) return
+      throw error
+    }
+    if (abortedTurns.has(turnId) || ended) return
     let result
     try {
       result = await client.request('session/prompt', { sessionId, prompt: promptBlocks(text, options, { promptIndex, forceFull }), messageId: randomUUID() }, 0)
@@ -352,6 +411,7 @@ export function startAntigravitySession({
     if (abortedTurns.has(turnId)) return
     turnActive = false
     firstTurn = false
+    if (antigravityAcpMode(activeMode) !== appliedAcpMode) void queueAcpModeSet(antigravityAcpMode(activeMode))
     // agy reports a provider failure (quota 429, auth, network) as assistant prose
     // with stopReason end_turn. Never let the room read that turn as a success.
     const failed = AGY_EXECUTOR_ERROR.test(`${mapper.turnText || ''}\n${mapper.text || ''}`)
@@ -431,6 +491,7 @@ export function startAntigravitySession({
         emit({ kind: 'error', message: `Antigravity cancellation delivery failed; ACP process stopped: ${error?.message || error}`, recoverable: true })
       })
       await promptChain.catch(() => {})
+      if (!turnActive && !ended) void queueAcpModeSet(antigravityAcpMode(activeMode))
     },
     end() {
       ended = true
@@ -454,14 +515,15 @@ export function startAntigravitySession({
       return true
     },
     setMode(nextMode) {
-      if (turnActive || !ANTIGRAVITY_SUPPORTED_MODES.has(nextMode)) return false
+      if (!ANTIGRAVITY_SUPPORTED_MODES.has(nextMode)) return false
       const priorAcp = antigravityAcpMode(activeMode)
       activeMode = nextMode
-      const nextAcp = antigravityAcpMode(nextMode)
-      if (!started || priorAcp === nextAcp) { emit({ kind: 'mode', mode: activeMode }); return true }
-      void boot().then(() => client.request('session/set_mode', { sessionId, modeId: nextAcp }, SESSION_TIMEOUT_MS))
-        .then(() => emit({ kind: 'mode', mode: activeMode }))
-        .catch((error) => emit({ kind: 'error', message: `Antigravity mode switch failed: ${error?.message || error}`, recoverable: true }))
+      emit({ kind: 'mode', mode: activeMode })
+      // The approval policy in onRequest follows activeMode immediately. While
+      // idle, queue agy's native plan/default change right away; mid-turn the
+      // next runPrompt drains it before session/prompt.
+      const nextAcp = antigravityAcpMode(activeMode)
+      if (started && !turnActive && nextAcp !== priorAcp) void queueAcpModeSet(nextAcp)
       return true
     },
     setEffort() { return false },

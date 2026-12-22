@@ -12,7 +12,7 @@ process.env.USERPROFILE = TMP_HOME
 const P = await import('./providers.mjs')
 
 const ZAI = 'https://api.z.ai/api/anthropic'
-const KEY = 'FAKE-zaikey-m3Gp'
+const KEY = 'FAKE-zaikey-0001'
 
 test('bridgeHostId is stable, distinct, and exposes no public-key material', () => {
   const a = P.bridgeHostId('public-key-a')
@@ -38,7 +38,7 @@ test('providerGroup: same endpoint + same key → same group; either differing �
   // It is a DIGEST — never the key or the url.
   const tok = g(ZAI, KEY)
   assert.match(tok, /^[0-9a-f]{12}$/)
-  assert.ok(!tok.includes('m3Gp') && !tok.includes('z.ai'))
+  assert.ok(!tok.includes('0001') && !tok.includes('z.ai'))
 })
 
 test('the exact case Max hit: two models on one z.ai key are ONE group', () => {
@@ -57,7 +57,8 @@ test('the exact case Max hit: two models on one z.ai key are ONE group', () => {
   // Announce carries the group too — and STILL no key, no baseUrl.
   const ann = P.announceProviders()
   assert.equal(ann.find((p) => p.id === a.id).group, ga)
-  assert.ok(!/FAKE-|m3Gp|z\.ai/.test(JSON.stringify(ann)), 'announce leaks neither key nor url')
+  assert.ok(!/FAKE-|0001|https?:|api\.z\.ai/.test(JSON.stringify(ann)), 'announce leaks neither key nor url')
+  assert.equal(ann.find((p) => p.id === a.id).provider, 'z.ai', 'provider label rides the announce')
 
   // sameProviderEnv is the switch-path predicate.
   assert.equal(P.sameProviderEnv(a.id, b.id), true, 'glm-4.6 ↔ glm-5.2 share an env')

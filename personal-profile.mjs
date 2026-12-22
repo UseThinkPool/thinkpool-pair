@@ -20,9 +20,13 @@ export const PROFILE_TEMPLATE = [
   '',
   '## Preferences',
   '',
-  '## Ongoing',
-  '',
 ].join('\n')
+
+// The one durability rule every profile surface (personal prompt, room hint,
+// read_profile/update_profile/propose_profile descriptions, room capabilities)
+// carries. Slow-changing facts only; an explicit owner request still wins.
+export const PROFILE_SECTION_EXAMPLES = 'Basics, Health, Goals, Preferences'
+export const PROFILE_DURABILITY_RULE = 'Only slow-changing facts about the owner that should still be true in about six months belong in the profile: body and health facts, dated medications, constraints, recurring preferences, and long-term goals. Never save or propose plans, purchases, gifts, trips, prices, current games, shows, or books, anything tied to one date or holiday, or your own suggestions. Write one fact per item, dated in parentheses when it can change. An explicit owner request still wins over this list, but never for secrets or other people\'s private details.'
 
 export const PROFILE_OWNER_ONLY_REASON = 'The personal profile is private to the bridge account owner. This turn was not verified as owner-authored, so the profile stayed closed.'
 
@@ -123,8 +127,8 @@ export function normalizeProfileBody(body) {
 export function personalRoomHint({ revision, changed = false } = {}) {
   const head = changed
     ? `PERSONAL PROFILE UPDATED (revision ${revision}): another terminal changed the owner's profile. Call read_profile before relying on earlier profile details.`
-    : 'PERSONAL ROOM: the room owner keeps a private profile of durable facts, preferences, goals, and ongoing threads. Call read_profile once before answering in this terminal and use it as background context.'
-  return `${head} When the owner states a durable fact about themselves or asks you to remember something, save it with update_profile: one item per call, in the fitting section, with a date in parentheses for facts that change over time (for example "Weight: 89 kg (2026-12-11)"). Replace an outdated item instead of adding a duplicate. Do not save secrets, passwords, other people's private details, or one-off chatter. After saving, mention it in one short clause.`
+    : 'PERSONAL ROOM: the room owner keeps a private profile of slow-changing facts, preferences, and goals. Call read_profile once before answering in this terminal and use it as background context.'
+  return `${head} Profile saves have two paths. When the owner explicitly asks you to remember, change, or forget something, use update_profile directly: one item per call, in the fitting section (${PROFILE_SECTION_EXAMPLES}), dated in parentheses when it can change (for example "Weight: 89 kg (2026-12-11)"), replacing an outdated item instead of adding a duplicate. When you notice a durable fact yourself, use propose_profile with a reason: it only raises a Remember this? card and writes nothing unless the owner taps Remember. ${PROFILE_DURABILITY_RULE} After a direct save, mention it in one short clause.`
 }
 
 // ── bridge account client ───────────────────────────────────────────────────
