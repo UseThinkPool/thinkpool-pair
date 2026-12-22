@@ -12,7 +12,9 @@ import {
   answerUsageRequest,
   builtinClaudeSnapshots,
   byokProviderGroups,
+  claudeUsageEnv,
   claudeUsedPct,
+  claudeWindowsFromUsage,
   claudeSnapshotForPush,
   codexWindowsFromSnapshot,
   createProviderUsageReader,
@@ -23,6 +25,7 @@ import {
   storeClaudeSnapshotIfNewer,
   pruneExpiredWindows,
   providersWithAnnouncedLabels,
+  readClaudeUsageLive,
 } from './provider-usage.mjs'
 import { publicAccountPresence, PUBLIC_ACCOUNT_PRESENCE_FIELDS } from './account-presence.mjs'
 
@@ -665,4 +668,91 @@ test('BYOK labels use the bridge projection when present and fall back to the ro
     { id: 'k3', name: 'Saved name' },
   ])
   assert.deepEqual(byokProviderGroups(withoutProjection).map((g) => g.label), ['My chat key', 'GLM 5.2', 'Row label'])
+})
+
+// Shape captured live 2026-12-22 from SDK 0.3.354 (0..100 percentages, ISO resets).
+const liveUsage = (fiveHour, week) => ({
+  rate_limits_available: true,
+  rate_limits: {
+    five_hour: { utilization: fiveHour, utilization_precise: 24.3, resets_at: '2026-12-22T23:30:00+00:00' },
+    seven_day: { utilization: week, resets_at: '2026-12-29T09:00:00+00:00' },
+    seven_day_opus: null,
+  },
+})
+
+test('live Claude usage reads 0..100 percentages and keeps 1% at 1%', () => {
+  assert.deepEqual(claudeWindowsFromUsage(liveUsage(25, 1)), [
+    { label: '5h', usedPct: 25, resetsAt: Date.parse('2026-12-22T23:30:00Z') },
+    { label: 'week', usedPct: 1, resetsAt: Date.parse('2026-12-29T09:00:00Z') },
+  ])
+  // A long-lived token or API key: no plan limits, never an invented 0%.
+  assert.deepEqual(claudeWindowsFromUsage({ rate_limits_available: false, rate_limits: null }), [])
+  assert.deepEqual(claudeWindowsFromUsage(null), [])
+})
+
+test('live Claude read sends no prompt, loads no settings and always closes', async () => {
+  let options = null
+  let turns = 0
+  let closed = 0
+  const loadQuery = async () => ({ prompt, options: given }) => {
+    options = given
+    void (async () => { for await (const _ of prompt) turns += 1 })()
+    return {
+      async * [Symbol.asyncIterator] () {},
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (opts) => {
+        assert.deepEqual(opts, { skipBehaviors: true })
+        return liveUsage(25, 17)
+      },
+      close: () => { closed += 1 },
+    }
+  }
+  const reading = await readClaudeUsageLive({ loadQuery, now: () => 1000 })
+  assert.equal(reading.at, 1000)
+  assert.deepEqual(reading.windows.map((w) => w.usedPct), [25, 17])
+  assert.equal(turns, 0)
+  assert.equal(closed, 1)
+  assert.deepEqual(options.settingSources, [])
+  assert.deepEqual(options.tools, [])
+  assert.equal(options.persistSession, false)
+})
+
+test('live Claude read returns null on a hang, a failure or an SDK without the request, and closes', async () => {
+  let closed = 0
+  const session = (extra) => async () => () => ({ async * [Symbol.asyncIterator] () {}, close: () => { closed += 1 }, ...extra })
+  const ask = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'
+  assert.equal(await readClaudeUsageLive({ timeoutMs: 20, loadQuery: session({ [ask]: () => new Promise(() => {}) }) }), null)
+  assert.equal(await readClaudeUsageLive({ loadQuery: session({ [ask]: async () => { throw new Error('gone') } }) }), null)
+  assert.equal(await readClaudeUsageLive({ loadQuery: session({}) }), null)
+  assert.equal(closed, 3)
+  assert.equal(await readClaudeUsageLive({ loadQuery: async () => { throw new Error('no sdk') } }), null)
+})
+
+test('live Claude env drops provider keys and uses the usage-only sign-in when present', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-usage-env-'))
+  const env = { HOME: '/h', TP_PAIR_ROOT: root, ANTHROPIC_BASE_URL: 'x', ANTHROPIC_AUTH_TOKEN: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', CLAUDECODE: '1', CLAUDE_CONFIG_DIR: '/own' }
+  assert.deepEqual(claudeUsageEnv(env), { HOME: '/h', TP_PAIR_ROOT: root, CLAUDE_CONFIG_DIR: '/own' })
+  fs.mkdirSync(path.join(root, 'claude-usage'))
+  fs.writeFileSync(path.join(root, 'claude-usage', '.claude.json'), '{}')
+  assert.equal(claudeUsageEnv(env).CLAUDE_CONFIG_DIR, path.join(root, 'claude-usage'))
+})
+
+test('the Claude card prefers the live reading, saves it, and falls back when it fails', async () => {
+  const store = tmpStore()
+  const now = Date.now()
+  const win = (usedPct) => [{ label: '5h', usedPct, resetsAt: now + 3600_000 }]
+  const make = (readClaudeLive) => createProviderUsageReader({
+    now: () => now,
+    claudeStore: store,
+    enabledRuntimes: ['claude'],
+    providers: () => [],
+    askClaudeSnapshots: async () => [{ at: now - 60_000, windows: win(10) }],
+    readClaudeLive,
+  })
+  const live = (await make(async () => ({ at: now, windows: win(25) })).read())[0]
+  assert.equal(live.windows[0].usedPct, 25)
+  assert.equal(live.readAt, now)
+  // Next bridge start, live read unavailable: the saved reading still shows.
+  const saved = (await make(async () => { throw new Error('offline') }).read())[0]
+  assert.equal(saved.state, PROVIDER_USAGE_STATES.OK)
+  assert.equal(saved.windows[0].usedPct, 25)
 })

@@ -13,9 +13,12 @@
 //   unavailable — timeout, transport error, malformed body or 429
 //   unsupported — a BYOK provider thinkpool does not read
 //
-// NEVER TOUCH THE CLAUDE LOGIN. Claude windows come only from the SDK
-// rate_limit_event snapshots captured by room children on the built-in
-// Anthropic provider. A Claude lane running on a BYOK key never feeds this
+// NEVER TOUCH THE CLAUDE LOGIN. The live Claude reading comes from Claude Code
+// itself: the bridge starts it with no prompt, asks the SDK for the /usage data
+// and closes it. No turn runs and no plan usage is spent. When Claude Code has no
+// plan limits to give (a long-lived token, an API key, signed out), the card falls
+// back to the SDK rate_limit_event snapshots captured by room children on the
+// built-in Anthropic provider. A Claude lane running on a BYOK key never feeds this
 // card, and the bridge never reads the Claude login or keychain.
 
 import fs from 'node:fs'
@@ -32,6 +35,8 @@ const execFileAsync = promisify(execFileCallback)
 
 export const PROVIDER_USAGE_TIMEOUT_MS = 6000
 export const PROVIDER_USAGE_CACHE_MS = 60_000
+// Below PROVIDER_USAGE_TIMEOUT_MS so a slow Claude Code still leaves the saved reading.
+const CLAUDE_LIVE_TIMEOUT_MS = 5000
 export const PROVIDER_USAGE_STATES = Object.freeze({
   OK: 'ok',
   SIGNED_OUT: 'signed_out',
@@ -183,6 +188,73 @@ export function sanitizeClaudeSnapshot(raw) {
     windows = windowsFromRateLimitInfo(raw)
   }
   return windows.length ? { at, windows } : null
+}
+
+// SDK get_usage reports 0..100 percentages and ISO reset times, unlike
+// rate_limit_event's 0..1 fractions, so it needs its own reader.
+export function claudeWindowsFromUsage(usage) {
+  const limits = usage && usage.rate_limits_available === true ? usage.rate_limits : null
+  if (!limits || typeof limits !== 'object') return []
+  const out = []
+  for (const [key, label] of CLAUDE_WINDOWS) {
+    const pct = finite(limits[key]?.utilization)
+    if (pct == null || pct < 0) continue
+    const resetsAt = epochMs(limits[key].resets_at)
+    out.push({ label, usedPct: clampPct(pct), ...(resetsAt != null ? { resetsAt } : {}) })
+  }
+  return out
+}
+
+// A Claude sign-in kept only for reading usage. A long-lived setup token cannot
+// report plan limits, so a host that runs lanes on one can sign in here as well.
+export function claudeUsageEnv(env = process.env) {
+  const out = {}
+  // The person's own plan only: never a BYOK endpoint, key, or a parent session.
+  for (const [key, value] of Object.entries(env)) {
+    if (/^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$)/.test(key)) continue
+    out[key] = value
+  }
+  const dir = path.join(env.TP_PAIR_ROOT || path.join(os.homedir(), '.thinkpool-pair'), 'claude-usage')
+  if (fs.existsSync(path.join(dir, '.claude.json'))) out.CLAUDE_CONFIG_DIR = dir
+  return out
+}
+
+const loadClaudeQuery = async () => (await import('@anthropic-ai/claude-agent-sdk')).query
+
+// Returns { at, windows } or null; never throws, never outlives timeoutMs.
+export async function readClaudeUsageLive({ env = process.env, timeoutMs = CLAUDE_LIVE_TIMEOUT_MS, now = () => Date.now(), loadQuery = loadClaudeQuery } = {}) {
+  const abortController = new AbortController()
+  let session = null
+  let endInput = () => {}
+  const inputOpen = new Promise((resolve) => { endInput = resolve })
+  try {
+    return await withTimeout((async () => {
+      const query = await loadQuery()
+      if (abortController.signal.aborted) return null
+      session = query({
+        // Held open and never yields: a control request needs a live session, not a turn.
+        prompt: (async function * () { await inputOpen; yield * [] })(),
+        options: {
+          cwd: os.tmpdir(),
+          env: claudeUsageEnv(env),
+          settingSources: [],
+          strictMcpConfig: true,
+          mcpServers: {},
+          tools: [],
+          persistSession: false,
+          abortController,
+        },
+      })
+      // Drain so a process failure surfaces here instead of as an unhandled rejection.
+      void (async () => { try { for await (const _ of session) { /* no turn runs */ } } catch { /* reported by the request */ } })()
+      const usage = await session.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })
+      return sanitizeClaudeSnapshot({ at: now(), windows: claudeWindowsFromUsage(usage) })
+    })(), timeoutMs, 'claude usage timed out')
+  } catch { return null } finally {
+    endInput()
+    try { session?.close?.() } catch { /* already gone */ }
+    abortController.abort()
+  }
 }
 
 export function pickFreshestClaudeSnapshot(snapshots) {
@@ -690,6 +762,7 @@ export function createProviderUsageReader({
   providers = () => providersWithAnnouncedLabels(loadProviders(), announceProviders()),
   enabledRuntimes = () => agentVisibilityStates(installedAgentCommands()).filter((agent) => agent.enabled).map((agent) => agent.cmd),
   askClaudeSnapshots = async () => [],
+  readClaudeLive = async () => null,
   claudeStore = claudeStorePath(),
   codexLimits = defaultCodexLimits,
   codexLoginStatus = defaultCodexLoginStatus,
@@ -714,8 +787,11 @@ export function createProviderUsageReader({
   const readRuntime = async (cmd) => {
     if (cmd === 'claude') {
       const nowMs = now()
-      let snapshots = []
-      try { snapshots = await askClaudeSnapshots() } catch { snapshots = [] }
+      const [current, asked] = await Promise.all([
+        Promise.resolve().then(readClaudeLive).catch(() => null),
+        Promise.resolve().then(askClaudeSnapshots).catch(() => []),
+      ])
+      const snapshots = [current, ...(Array.isArray(asked) ? asked : [])]
       const live = pickFreshestClaudeSnapshot(snapshots)
       const stored = loadClaudeSnapshot(claudeStore)
       let freshest = stored

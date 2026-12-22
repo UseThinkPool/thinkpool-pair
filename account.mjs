@@ -22,7 +22,7 @@ import { resolveServeDir } from './serve-dir.mjs'
 import { pairKeyFor, pairTopic, CROSSROOM_BUS } from './cross-terminal.mjs'
 import { installedAgentCommands } from './agent-detect.mjs'
 import { agentVisibilityStates, setAgentPickerVisibility } from './agent-visibility.mjs'
-import { createProviderUsageReader, answerUsageRequest, storeClaudeSnapshotIfNewer } from './provider-usage.mjs'
+import { createProviderUsageReader, answerUsageRequest, readClaudeUsageLive, storeClaudeSnapshotIfNewer } from './provider-usage.mjs'
 import { hostMemoryAdmission } from './host-memory.mjs'
 import { HostCapacityAuthority } from './host-capacity.mjs'
 import { createPairBusBroker, mergePairRoomRoster, pairBusStatusFromRealtime, PAIR_BUS_STATUS } from './pair-bus.mjs'
@@ -633,7 +633,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
       resolve(pending.snapshots)
     }
   })
-  const usageReader = createProviderUsageReader({ askClaudeSnapshots })
+  const usageReader = createProviderUsageReader({ askClaudeSnapshots, readClaudeLive: () => readClaudeUsageLive() })
   // thinkpool Ensemble cross-ROOM router (Tier 1): the supervisor is the only process
   // that knows every room on this machine, so it routes a child's read_session into the
   // target room's child and relays the reply back. roomNames feeds list_sessions; pairPending
