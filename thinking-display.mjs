@@ -14,8 +14,8 @@
 // ANTHROPIC_BASE_URL) does not accept the parameter at all. An unknown or
 // absent model keeps today's behaviour rather than risking a 400 on a lane we
 // cannot name — being silent beats being broken.
-const ADAPTIVE_THINKING_MODEL = /(?:^|[-/:])(?:opus-(?:4-[678]|5(?:-5)?)|sonnet-(?:4-6|5)|fable-5(?:-1)?|mythos-5(?:-1)?)(?![0-9])/i
-const BARE_CURRENT_ALIAS = /^(?:opus|sonnet|fable|mythos)$/i
+const ADAPTIVE_THINKING_MODEL = /(?:^|[-/:])(?:opus-(?:4-[678]|5(?:-[56])?)|sonnet-(?:4-6|5(?:-[56])?)|haiku-5-5|fable-5(?:-[12])?|mythos-5(?:-1)?)(?![0-9])/i
+const BARE_CURRENT_ALIAS = /^(?:opus|sonnet|haiku|fable|mythos)$/i
 export function applyThinkingDisplay(opts, model) {
   if (wantsSummarizedThinking(model, opts?.env)) opts.thinking = { type: 'adaptive', display: 'summarized' }
   else delete opts.thinking
@@ -26,7 +26,7 @@ export const wantsSummarizedThinking = (model, env = {}) => {
   if (env?.ANTHROPIC_BASE_URL) return false           // custom provider — not the Anthropic schema
   const s = String(model || '').trim().toLowerCase().replace(/\[[^\]]*\]/g, '')   // drop a [1m] marker
   // 'default' is the SDK's own "Default (recommended)" row, which resolves to the
-  // current flagship (0.3.283: claude-opus-5-5, supportsAdaptiveThinking: true).
+  // current flagship (0.3.354: claude-opus-5-6, supportsAdaptiveThinking: true).
   // An ABSENT model is different: it defers to whatever the host configured, which
   // may be Haiku — keep today's behaviour there rather than risk a 400.
   if (!s) return false
