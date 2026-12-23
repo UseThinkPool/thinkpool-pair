@@ -173,6 +173,9 @@ test('W10 — bridge restart wires idle non-resumable history into the one-shot 
 
 test('W11 — bridge assigns factual framing to switch, restore, and interrupted paths', () => {
   assert.match(bridgeSource, /buildRecapFromLog\(log, RECAP_CAP, \{ reason: 'switch' \}\)/)
+  // The new agent is told the fuller record exists, and how to read it.
+  assert.match(buildRecapFromLog([{ kind: 'you', text: 'hi' }], RECAP_CAP, { reason: 'switch' }), /read_terminal with terminal "self" and history "conversation".*\["actions"\].*\["reasoning"\]/)
+  assert.match(bridgeSource, /conversationIncludesFor\(args\?\.include, \{ reviewer: entry\.sliceType === 'review' \|\| entry\.flowRole === 'reviewer' \}\)/)
   assert.match(bridgeSource, /buildRecapFromLog\(entry\.log, RECAP_CAP, \{ reason: 'restore' \}\)/)
   assert.match(bridgeSource, /buildRecapFromLog\(entry\.log, RECAP_CAP, \{ reason: 'interrupted' \}\)/)
   assert.match(bridgeSource, /buildRecapFromLog\(rec\.log \|\| \[\], RECAP_CAP, \{ reason: 'interrupted' \}\)/)

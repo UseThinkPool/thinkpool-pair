@@ -3,7 +3,7 @@
    Spec: docs/specs/2026-06-28-cross-terminal-awareness.md
    Run: node bridge/test-cross-terminal.mjs  (exit 0 = all invariants hold) */
 import assert from 'node:assert/strict'
-import { CONVERSATION, conversationRows, formatConversation, readConversationHistory, digestLogEvent, cleanPtyTail, formatPeek, PEEK, readTerminalBudgetDecision, readTerminalTurnBudgetDecision, siblingsOf, resolveSibling, crossPostDecision, CROSSPOST, crossPostNeedsCard, spawnDecision, SPAWN, maxSpawnedFor, recentSpawnCount, CROSSROOM, formatPairRoster, pairKeyFor, pairTopic, crossRoomPostDecision, CROSSROOM_POST, formatRoomNow, ROOMNOW, closeLaneDecision, closableLanes, formatClosableHint, CLOSABLE_HINT_MAX, nativeClaudeProviderAccessFailed, preferredHermesClaudeReviewModel, nativeClaudeFallbackHint, buildDispatchPreview, authorizeDispatchApproval, authorizeDirectDispatch, dispatchCapSnapshot, verifyDurableDispatchAuthority, activeWorkerCapacityDecision, machineCapacityDecision, countActiveDispatchedWorkers, countMachineRuntimeLanes, normalizeDispatchArgs } from './cross-terminal.mjs'
+import { CONVERSATION, conversationIncludesFor, conversationRows, formatConversation, readConversationHistory, digestLogEvent, cleanPtyTail, formatPeek, PEEK, readTerminalBudgetDecision, readTerminalTurnBudgetDecision, siblingsOf, resolveSibling, crossPostDecision, CROSSPOST, crossPostNeedsCard, spawnDecision, SPAWN, maxSpawnedFor, recentSpawnCount, CROSSROOM, formatPairRoster, pairKeyFor, pairTopic, crossRoomPostDecision, CROSSROOM_POST, formatRoomNow, ROOMNOW, closeLaneDecision, closableLanes, formatClosableHint, CLOSABLE_HINT_MAX, nativeClaudeProviderAccessFailed, preferredHermesClaudeReviewModel, nativeClaudeFallbackHint, buildDispatchPreview, authorizeDispatchApproval, authorizeDirectDispatch, dispatchCapSnapshot, verifyDurableDispatchAuthority, activeWorkerCapacityDecision, machineCapacityDecision, countActiveDispatchedWorkers, countMachineRuntimeLanes, normalizeDispatchArgs } from './cross-terminal.mjs'
 
 let fails = 0
 const ok = (cond, msg) => { if (!cond) { console.error('✗', msg); fails++ } else { console.log('✓', msg) } }
@@ -547,6 +547,52 @@ for (const [item, events, label] of durableAttacks) ok(!verifyDurableDispatchAut
   ok(older.includes('#10 ') && !older.includes('#11 ') && !older.includes('not yet archived'), 'before cursor returns strictly older messages')
   const noArchive = readConversationHistory({ readPage: () => ({ events: [], hasMore: false }), targetLog: archive.slice(0, 4), title: 'T' })
   ok(noArchive.includes('#1 Maks: ask 1') && noArchive.includes('#4 assistant'), 'falls back to the in-memory log without an archive')
+}
+
+// ── include: reasoning + actions, on request only ──
+{
+  const ev = [
+    { kind: 'you', by: 'Maks', text: 'fix the test', seq: 1 },
+    { kind: 'assistant', seq: 2, blocks: [
+      { type: 'thinking', text: `Maybe the cache is stale.\nAPI_KEY=${'abcd' + '1234efgh'}` },
+      { type: 'text', text: 'Looking at the cart.' },
+      { type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: '/Users/x/repo/src/cart.ts' } },
+      { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'cd /Users/x/repo && npm test' } },
+      { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: '/Users/x/repo/src/other.ts' } },
+      { type: 'tool_use', id: 'b2', name: 'Bash', input: { command: `curl -H "Authorization: Bearer ${'abcdef' + 'ghijkl'}" https://x.test` } },
+      { type: 'tool_use', id: 'm1', name: 'MultiEdit', input: { edits: [{ file_path: '/Users/x/repo/a.js' }, { path: '/Users/x/repo/b.js' }] } },
+    ] },
+    { kind: 'tool_result', toolUseId: 'e1', isError: false, content: [{ type: 'text', text: 'SUCCESS OUTPUT' }], seq: 3 },
+    { kind: 'tool_result', toolUseId: 'b1', isError: true, content: [{ type: 'text', text: 'Exit code 1\n\n3 tests failed\nlong tail' }], seq: 4 },
+    { kind: 'tool_result', toolUseId: 'b2', isError: false, content: 'ok', seq: 5 },
+    { kind: 'tool_result', toolUseId: 'm1', isError: false, content: 'ok', seq: 6 },
+  ]
+  const read = (include, extra = {}) => readConversationHistory({ readPage: () => ({ events: ev, hasMore: false }), targetLog: [], title: 'T', include, cwd: '/Users/x/repo', ...extra })
+  ok(!/cache is stale|npm test/.test(read([])), 'reasoning and actions stay out unless asked for')
+  const acts = read(['actions'])
+  ok(acts.includes('assistant action: edited: src/cart.ts') && acts.includes('edited: a.js, b.js'), 'edits list files relative to the lane folder')
+  ok(acts.includes('ran: npm test (FAILED: Exit code 1: 3 tests failed)'), 'a failed command says why')
+  ok(!/other\.ts|SUCCESS OUTPUT|long tail|cache is stale/.test(acts), 'reads, successful output and reasoning are not in the action log')
+  ok(!acts.includes('abcdefghijkl') && acts.includes('may contain a secret'), 'a command holding a secret is hidden')
+  const why = read(['reasoning'])
+  ok(why.includes('assistant reasoning (unverified): Maybe the cache is stale.') && !why.includes('abcd1234efgh'), 'reasoning is labelled unverified and secret lines are hidden')
+  ok(why.indexOf('cache is stale') < why.indexOf('Looking at the cart'), 'reasoning precedes the reply it led to')
+  const review = conversationIncludesFor(['reasoning', 'actions'], { reviewer: true })
+  ok(review.withheld && review.include.join() === 'actions', 'a review lane never gets reasoning')
+  ok(read(review.include, { withheld: review.withheld }).includes('withheld from review lanes'), 'a review lane is told reasoning was withheld')
+  ok(conversationIncludesFor(['bogus', 'reasoning']).include.join() === 'reasoning' && conversationIncludesFor().include.length === 0, 'unknown includes are dropped')
+
+  // The cursor is an event number, so an event's rows must never be split across pages.
+  const multi = Array.from({ length: 40 }, (_, i) => ({ kind: 'assistant', seq: i + 1, blocks: [{ type: 'thinking', text: `t${i + 1}. ` + 'q'.repeat(2500) }, { type: 'text', text: `r${i + 1}. ` + 'w'.repeat(1500) }] }))
+  const pageOf = (before) => ({ events: multi.filter((e) => before == null || e.seq < before), hasMore: false })
+  const seen = []
+  for (let before, i = 0; i < 20; i++) {
+    const t = readConversationHistory({ readPage: pageOf, targetLog: [], title: 'T', include: ['reasoning'], before })
+    seen.push(...[...t.matchAll(/(?:: )([tr]\d+)\. /g)].map((m) => m[1]))
+    before = Number(t.match(/include \["reasoning"\], and before (\d+)/)?.[1])
+    if (!before) break
+  }
+  ok(seen.length === 80 && new Set(seen).size === 80, 'paging with includes returns every row exactly once')
 }
 
 if (fails) { console.error(`\n${fails} cross-terminal check(s) failed`); process.exit(1) }

@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "bundleVersion": 55,
+  "bundleVersion": 56,
   "contracts": [
     {
       "id": "room-coordination",
-      "version": 19,
+      "version": 20,
       "routes": [
         {
           "id": "room-awareness",
           "tools": ["read_terminal"],
           "trigger": "\\b(other|another|sibling|peer)\\s+(lane|terminal)|\\b(this|own)\\s+(terminal|lane)\\b|\\bpeer\\s+(self|me)\\b|\\bread_terminal\\b",
-          "prompt": "When the request depends on another lane, a sibling may overlap the work, or a person refers to another terminal, use the current ROOM NOW snapshot as the default roster. Do not repeat it with a no-argument read_terminal call unless the snapshot is missing or truncated; that roster lookup has its own one-call allowance. read_terminal \"self\" reads your own recent activity; to recall or summarise this or another terminal's earlier discussion (including turns before a model or runtime switch), call read_terminal once with history \"conversation\" and page older with before. Never search host session stores for room history. Terminal names are static room-record identities. When a person supplies a terminal name, including an ordinal-looking name such as T112, resolve that exact stored name through ROOM NOW or a targeted read_terminal call before interpreting it as a positional label. Never infer a terminal from roster order, task topic, product name, or an apparent UI position. Only an unmatched generic placeholder such as Terminal 2 is positional and unsafe. Read only the relevant terminal by ref or name when its detailed transcript is actually needed. Never poll with read_terminal: wait for the room snapshot or completion signal to show a state change, then collect each finished owned worker once. Leave every finished worker visible for review until a person dismisses it with the Ensemble X. Never call close_terminal merely because work finished. Preserve the bounded targeted-read allowance for worker collection and final review."
+          "prompt": "When the request depends on another lane, a sibling may overlap the work, or a person refers to another terminal, use the current ROOM NOW snapshot as the default roster. Repeat it with a no-argument read_terminal call only if the snapshot is missing or truncated; that roster lookup has its own one-call allowance. read_terminal \"self\" reads your own recent activity; to recall or summarise this or another terminal's earlier discussion (even before a model or runtime switch), call it once with history \"conversation\" and page older with before. For what changed or why, add include \"actions\" (edits, failures) or \"reasoning\" (unverified). Never search host session stores for room history. Terminal names are static room-record identities. When a person supplies a terminal name, including an ordinal-looking name such as T112, resolve that exact stored name through ROOM NOW or a targeted read_terminal call before interpreting it as a positional label. Never infer a terminal from roster order, task topic, product name, or an apparent UI position. Only an unmatched generic placeholder such as Terminal 2 is positional and unsafe. Read a terminal by ref or name only when its transcript is needed. Never poll with read_terminal: wait for the room snapshot or completion signal to show a state change, then collect each finished owned worker once. Leave every finished worker visible for review until a person dismisses it with the Ensemble X. Never call close_terminal merely because work finished. Preserve the bounded targeted-read allowance for worker collection and final review."
         },
         {
           "id": "cross-room-awareness",

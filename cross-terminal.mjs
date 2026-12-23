@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto'
 import { BLOCKED_REASON, projectLaneLifecycle } from './lane-lifecycle.mjs'
 import { normalizeCascadeMetadata } from './worker-completion.mjs'
+import { containsSecret } from './recap.mjs'
 
 // Bounds — the pull tool is self-limiting (the agent only calls it when it needs
 // to), but a runaway loop must still be capped (the cost-guard / C10 class).
@@ -368,12 +369,67 @@ export const formatPeek = ({ selfId, sessions, terms, names = {}, terminal: requ
 // bridge's durable archive already holds every turn across model/runtime switches.
 // history:"conversation" returns only person and assistant text (plus switch markers),
 // oldest first, under a character budget, with a `before` cursor for older pages.
+// include:["reasoning","actions"] (Max 2026-12-23) adds, on request only, the agent's
+// visible reasoning and a one-line log of edits and commands. Reasoning runs about six
+// times the length of the messages, so it is never on by default.
 export const CONVERSATION = Object.freeze({
   charBudget: 48_000, // one call covers a long discussion (the motivating lane was ~44k)
   messageCap: 6_000,  // per-message cap so one essay cannot eat the whole budget
   pageEvents: 400,    // archive events per backward page read
   maxPages: 12,       // hard stop on archive scanning per call
+  reasoningCap: 3_000, // per reasoning block
+  actionCap: 240,     // per edit/command line, and per failure line
 })
+export const CONVERSATION_INCLUDES = Object.freeze(['reasoning', 'actions'])
+
+// A reviewer that reads the builder's reasoning tends to agree with it instead of
+// checking the work, so review lanes get messages and actions only.
+export const conversationIncludesFor = (requested, { reviewer = false } = {}) => {
+  const asked = CONVERSATION_INCLUDES.filter((k) => (Array.isArray(requested) ? requested : []).includes(k))
+  return {
+    include: reviewer ? asked.filter((k) => k !== 'reasoning') : asked,
+    withheld: reviewer && asked.includes('reasoning'),
+  }
+}
+
+const SECRET_NOTE = '(hidden: may contain a secret)'
+const hideSecretLines = (text) => text.split('\n').map((l) => (containsSecret(l) ? SECRET_NOTE : l)).join('\n')
+const shortPath = (value, cwd) => {
+  let p = String(value || '').trim()
+  const root = String(cwd || '').replace(/\/+$/, '')
+  if (root && p.startsWith(`${root}/`)) return p.slice(root.length + 1)
+  p = p.replace(/^.*\/\.thinkpool\/worktrees\/[^/]+\//, '')
+  return p.replace(/^\/(?:Users|home)\/[^/]+\//, '~/')
+}
+
+// First useful line of a failed tool result: "Exit code 1" alone says nothing.
+const failureText = (result) => {
+  const raw = typeof result?.content === 'string'
+    ? result.content
+    : (Array.isArray(result?.content) ? result.content : []).map((c) => c?.text || '').join('\n')
+  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean)
+  const line = /^exit code \d+$/i.test(lines[0] || '') && lines[1] ? `${lines[0]}: ${lines[1]}` : (lines[0] || 'failed')
+  return containsSecret(line) ? SECRET_NOTE : clip(line, CONVERSATION.actionCap)
+}
+
+// One edit or command → one line. Every runtime's mapper normalises to these four
+// tool names. Reads, searches and other tools are left out on purpose.
+const actionText = (block, result, cwd) => {
+  const input = block?.input || {}
+  let text = ''
+  if (block?.name === 'Bash') {
+    const command = String(input.command || '').trim().replace(/^\/bin\/(?:ba|z)?sh -lc\s+/, '')
+      .replace(/^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;|\n)\s*/, '')   // the folder is noise; keep the command
+    if (!command) return ''
+    text = `ran: ${containsSecret(command) ? SECRET_NOTE : clip(command, CONVERSATION.actionCap)}`
+  } else if (block?.name === 'Edit' || block?.name === 'Write' || block?.name === 'MultiEdit') {
+    const paths = [input.file_path || input.path, ...(Array.isArray(input.edits) ? input.edits : []).map((x) => x?.file_path || x?.path)]
+    const files = [...new Set(paths.filter(Boolean).map((p) => shortPath(p, cwd)))]
+    text = `${block.name === 'Write' ? 'wrote' : 'edited'}: ${clip(files.join(', ') || 'a file', CONVERSATION.actionCap)}`
+  } else return ''
+  if (!result) return `${text} (result not shown here)`
+  return result.isError ? `${text} (FAILED: ${failureText(result)})` : text
+}
 
 const clipKeepLines = (s, cap) => {
   const t = String(s == null ? '' : s).trim()
@@ -381,54 +437,83 @@ const clipKeepLines = (s, cap) => {
 }
 
 // Raw log/archive events → [{ seq, who, text }]. A streamed reply that replaces an
-// earlier placeholder (replacesCid) overwrites that row instead of duplicating it.
-export const conversationRows = (events) => {
-  const rows = []
+// earlier placeholder (replacesCid) overwrites that event's rows instead of duplicating
+// them. One event can yield several rows (reasoning, message, actions) sharing its seq.
+export const conversationRows = (events, { include = [], cwd = '' } = {}) => {
+  const list = Array.isArray(events) ? events : []
+  const reasoning = include.includes('reasoning')
+  const actions = include.includes('actions')
+  const results = new Map()
+  if (actions) for (const e of list) if (e?.kind === 'tool_result' && e.toolUseId) results.set(e.toolUseId, e)
+  const groups = []
   const byCid = new Map()
-  for (const e of (Array.isArray(events) ? events : [])) {
+  for (const e of list) {
     if (!e || typeof e !== 'object') continue
-    let row = null
+    const rows = []
     if (e.kind === 'you') {
       const text = String(e.text || '').trim()
-      if (text) row = { who: e.by || 'someone', text }
+      if (text) rows.push({ who: e.by || 'someone', text })
     } else if (e.kind === 'assistant') {
-      const text = (Array.isArray(e.blocks) ? e.blocks : [])
+      const blocks = Array.isArray(e.blocks) ? e.blocks : []
+      if (reasoning) {
+        const text = blocks.filter((b) => b?.type === 'thinking').map((b) => String(b.text ?? b.thinking ?? '').trim()).filter(Boolean).join('\n\n')
+        if (text) rows.push({ who: 'assistant reasoning (unverified)', text: hideSecretLines(text), cap: CONVERSATION.reasoningCap })
+      }
+      const text = blocks
         .filter((b) => b?.type === 'text' && String(b.text || '').trim())
         .map((b) => String(b.text).trim()).join('\n\n')
-      if (text) row = { who: 'assistant', text }
+      if (text) rows.push({ who: 'assistant', text })
+      if (actions) for (const b of blocks) {
+        const action = b?.type === 'tool_use' ? actionText(b, results.get(b.id), cwd) : ''
+        if (action) rows.push({ who: 'assistant action', text: action })
+      }
     } else if (e.kind === 'control' && /switched|context cleared|compact/i.test(String(e.text || ''))) {
-      row = { who: '—', text: clip(e.text, 160) }
+      rows.push({ who: '—', text: clip(e.text, 160) })
     }
-    if (!row) continue
-    row.seq = Number.isFinite(Number(e.seq)) && e.seq != null ? Number(e.seq) : null
+    if (!rows.length) continue
+    const seq = Number.isFinite(Number(e.seq)) && e.seq != null ? Number(e.seq) : null
+    for (const row of rows) row.seq = seq
     const prior = e.replacesCid != null ? byCid.get(e.replacesCid) : undefined
-    if (prior !== undefined) rows[prior] = row
-    else rows.push(row)
-    if (e.cid != null) byCid.set(e.cid, prior !== undefined ? prior : rows.length - 1)
+    if (prior !== undefined) groups[prior] = rows
+    else groups.push(rows)
+    if (e.cid != null) byCid.set(e.cid, prior !== undefined ? prior : groups.length - 1)
   }
-  return rows
+  return groups.flat()
 }
 
 // rows are oldest-first. Fill newest-first until the budget, then print oldest-first.
+// Rows of one event stay together, because the `before` cursor is an event number.
 // `hasMore` = the archive holds older events than the rows supplied.
-export const formatConversation = ({ title, rows, hasMore = false, budget = CONVERSATION.charBudget, cap = CONVERSATION.messageCap } = {}) => {
+export const formatConversation = ({ title, rows, hasMore = false, budget = CONVERSATION.charBudget, cap = CONVERSATION.messageCap, include = [], withheld = false } = {}) => {
   const list = Array.isArray(rows) ? rows : []
   const picked = []
   let used = 0
-  for (let i = list.length - 1; i >= 0; i--) {
-    const r = list[i]
-    const line = `${r.seq != null ? `#${r.seq} ` : ''}${r.who === '—' ? `— ${r.text} —` : `${r.who}: ${clipKeepLines(r.text, cap)}`}`
-    if (picked.length && used + line.length > budget) break
-    picked.unshift({ seq: r.seq, line })
-    used += line.length + 2
+  for (let end = list.length; end > 0;) {
+    let start = end - 1
+    while (start > 0 && list[start].seq != null && list[start - 1].seq === list[start].seq) start--
+    const lines = list.slice(start, end).map((r) => ({
+      seq: r.seq,
+      line: `${r.seq != null ? `#${r.seq} ` : ''}${r.who === '—' ? `— ${r.text} —` : `${r.who}: ${clipKeepLines(r.text, Math.min(cap, r.cap || cap))}`}`,
+    }))
+    const size = lines.reduce((n, l) => n + l.line.length + 2, 0)
+    if (picked.length && used + size > budget) break
+    picked.unshift(...lines)
+    used += size
+    end = start
   }
-  const head = `${title} — conversation history (person and assistant text only; tool calls omitted), ${picked.length} message${picked.length === 1 ? '' : 's'}:`
+  const scope = [
+    'person and assistant text',
+    ...(include.includes('reasoning') ? ['the agent\'s reasoning, which is unverified and may include ideas it later dropped'] : []),
+    ...(include.includes('actions') ? ['edits and commands; other tool calls and all successful output omitted'] : []),
+  ].join('; ')
+  const head = `${title} — conversation history (${include.length ? scope : 'person and assistant text only; tool calls omitted'}), ${picked.length} ${include.length ? (picked.length === 1 ? 'entry' : 'entries') : `message${picked.length === 1 ? '' : 's'}`}:${withheld ? '\n[Reasoning is withheld from review lanes. Judge the work itself.]' : ''}`
   if (!picked.length) return `${head}\n(no conversation yet)`
   const olderInRows = picked.length < list.length
   const cursor = picked.find((p) => p.seq != null)?.seq
+  const same = include.length ? `, include ${JSON.stringify(include)}` : ''
   const tail = (olderInRows || hasMore)
     ? (cursor != null
-      ? `\n\n[Older history exists. Call read_terminal again with the same terminal, history "conversation", and before ${cursor}.]`
+      ? `\n\n[Older history exists. Call read_terminal again with the same terminal, history "conversation"${same}, and before ${cursor}.]`
       : '\n\n[Older history exists but has no page cursor.]')
     : '\n\n[Complete: nothing older exists in this terminal.]'
   return `${head}\n\n${picked.map((p) => p.line).join('\n\n')}${tail}`
@@ -440,8 +525,9 @@ export const formatConversation = ({ title, rows, hasMore = false, budget = CONV
 // not yet flushed to the archive still appear. No archive (fresh or legacy lane) →
 // the in-memory log alone. readPage(beforeSeq, limit) is session-store's
 // readDurablePage bound to the room and terminal.
-export function readConversationHistory({ readPage, targetLog, before, title } = {}) {
+export function readConversationHistory({ readPage, targetLog, before, title, include = [], withheld = false, cwd = '' } = {}) {
   const seqOf = (e) => (e && e.seq != null && Number.isFinite(Number(e.seq)) ? Number(e.seq) : null)
+  const rowsOf = (events) => conversationRows(events, { include, cwd })
   const cursor = Number(before) > 0 ? Number(before) : null
   let events = []
   let hasMore = false
@@ -452,7 +538,7 @@ export function readConversationHistory({ readPage, targetLog, before, title } =
     if (!got.length) { hasMore = false; break }
     events = got.concat(events)
     hasMore = more
-    chars += conversationRows(got).reduce((n, r) => n + Math.min(r.text.length, CONVERSATION.messageCap), 0)
+    chars += rowsOf(got).reduce((n, r) => n + Math.min(r.text.length, r.cap || CONVERSATION.messageCap), 0)
     const floor = got.map(seqOf).filter((n) => n != null).reduce((a, b) => Math.min(a, b), Infinity)
     if (!more || chars >= CONVERSATION.charBudget || !Number.isFinite(floor)) break
     pageBefore = floor
@@ -468,9 +554,9 @@ export function readConversationHistory({ readPage, targetLog, before, title } =
   if (!events.length) {
     // No archive: page the in-memory log itself.
     const all = cursor != null ? live.filter((e) => { const n = seqOf(e); return n != null && n < cursor }) : live
-    return formatConversation({ title, rows: conversationRows(all) })
+    return formatConversation({ title, rows: rowsOf(all), include, withheld })
   }
-  return formatConversation({ title, rows: conversationRows(events.concat(liveTail)), hasMore })
+  return formatConversation({ title, rows: rowsOf(events.concat(liveTail)), hasMore, include, withheld })
 }
 
 // A native Claude Code account failure is provider-wide, not model-specific. Retrying

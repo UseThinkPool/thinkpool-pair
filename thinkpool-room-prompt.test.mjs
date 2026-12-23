@@ -110,7 +110,7 @@ test('every runtime reads current terminal image attachments directly', () => {
 
 test('shared thinkpool contract routes every room capability and honors explicit steering', () => {
   assert.match(THINKPOOL_PROMPT_BUNDLE.hash, /^[a-f0-9]{64}$/)
-  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 55)
+  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 56)
   assert.deepEqual(THINKPOOL_ROUTED_TOOLS, [
     'read_terminal', 'list_sessions', 'read_session', 'search_past_work', 'list_briefs', 'search_briefs', 'read_brief',
     'read_profile', 'update_profile', 'propose_profile', 'read_mcp_flight_recorder', 'project_intelligence', 'post_to_terminal', 'post_to_session', 'propose_skill',

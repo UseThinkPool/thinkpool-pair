@@ -5,7 +5,7 @@ agents running on a machine you control to a thinkpool Code room. The room owner
 directs the visible agent lanes from a browser or phone; an invited partner can
 follow every lane, chat, review, and stop a run.
 
-The bridge makes outbound connections to thinkpool’s Supabase project. It does
+The bridge makes outbound connections to thinkpool’s servers. It does
 not require an inbound port, tunnel, or public IP.
 
 ## Requirements
@@ -16,10 +16,11 @@ not require an inbound port, tunnel, or public IP.
   - Claude
   - Codex
   - Hermes
+  - Antigravity
 - The provider login or API credentials required by that runtime
 
-**The bridge does not include a coding agent.** Claude Code, Codex, or Hermes
-must already be installed and runnable on the bridge machine. BYOK only supplies
+**The bridge does not include a coding agent.** Claude Code, Codex, Hermes, or
+Antigravity must already be installed and runnable on the bridge machine. BYOK only supplies
 model-provider credentials to an installed runtime; a provider key does not
 install or replace the agent itself.
 
@@ -172,6 +173,7 @@ have access to the bound project and the host permissions granted to that lane.
 | Claude | Uses the host’s normal Anthropic login by default. A registered Anthropic-compatible provider can be selected for a lane. |
 | Codex | Uses the host’s Codex/OpenAI login. Custom bridge providers are not wired to Codex lanes. |
 | Hermes | Uses an isolated thinkpool ACP profile. Set it up explicitly before the first Hermes lane. |
+| Antigravity | Uses the host’s own `agy login`, or a Gemini API key stored with `npx thinkpool-pair@latest antigravity-key`. Custom bridge providers do not apply. |
 
 The launcher’s **Settings → Provider** flow configures the host default for
 Claude-compatible lanes. The equivalent CLI commands are:
@@ -334,8 +336,8 @@ log before reinstalling; repeated installation can hide the original failure.
 
 ### No runtimes are available
 
-Install and configure Claude Code, Codex, or Hermes on the host, then restart
-the launcher. Runtime availability is detected from the host; the web room
+Install and configure Claude Code, Codex, Hermes, or Antigravity on the host,
+then restart the launcher. Runtime availability is detected from the host; the web room
 cannot install a missing CLI. BYOK configures provider credentials only and
 does not replace the local agent runtime.
 
