@@ -190,7 +190,7 @@ export async function runLauncher({ actions, io, state = detectState(), refresh 
       ? 'This bridge lost its thinkpool account link.'
       : 'You are not linked to a thinkpool account yet.'))
     if (await askYesNo('  Link this device now?', true)) { await actions.login(); resync() }
-    if (!state.loggedIn) { io.print('  ' + C.yellow('login needed to serve your sessions — back to menu')); return false }
+    if (!state.loggedIn) { io.print('  ' + C.yellow('login needed to serve your rooms — back to menu')); return false }
     return true
   }
 
@@ -330,11 +330,11 @@ export async function runLauncher({ actions, io, state = detectState(), refresh 
       ? [
           state.platform === 'win32'
             ? { key: 'restart', label: 'Update startup entry', hint: 'installs the latest version; relaunch the bridge window to apply' }
-            : { key: 'restart', label: 'Restart & update bridge', hint: 'install the latest published version; sessions resume' },
-          { key: 'uninstall', label: 'Remove background service', hint: 'stop serving your sessions on this device' },
+            : { key: 'restart', label: 'Restart & update bridge', hint: 'install the latest published version; rooms resume' },
+          { key: 'uninstall', label: 'Remove background service', hint: 'stop serving your rooms on this device' },
         ]
       : [
-          { key: 'service', label: 'Always-on background service', hint: 'serves all your sessions; survives reboot, restarts on crash' },
+          { key: 'service', label: 'Always-on background service', hint: 'serves all your rooms; survives reboot, restarts on crash' },
         ]
     items.push({ key: 'settings', label: 'Settings', hint: `provider · account · keep-awake ${state.keepAwake ? 'ON' : 'off'}${state.hermesInstalled ? ' · Hermes profile' : ''}` })
     items.push({ key: 'quit', label: 'Quit', hint: '' })

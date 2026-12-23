@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   PROVIDER_USAGE_TIMEOUT_MS,
+  PROVIDER_USAGE_GRACE_MS,
+  AGY_USAGE_TIMEOUT_MS,
   PROVIDER_USAGE_STATES,
   antigravityWindowFromUsage,
   antigravityWindowsFromUsage,
@@ -755,4 +757,60 @@ test('the Claude card prefers the live reading, saves it, and falls back when it
   const saved = (await make(async () => { throw new Error('offline') }).read())[0]
   assert.equal(saved.state, PROVIDER_USAGE_STATES.OK)
   assert.equal(saved.windows[0].usedPct, 25)
+})
+
+test('a slow Antigravity never holds the answer: pending first, then the number', async () => {
+  const usage = JSON.stringify({ data: { groups: [{ buckets: [{ window: 'weekly', remaining_fraction: 0.73 }] }] } })
+  let t = 1_700_000_000_000
+  let slowMs = 60
+  let usageCalls = 0
+  const reader = createProviderUsageReader({
+    now: () => t,
+    timeoutMs: 20, // the shared limit it used to lose to
+    agyTimeoutMs: 1000,
+    graceMs: 15,
+    enabledRuntimes: ['agy', 'thinkpool'],
+    providers: () => [],
+    readHermes: async () => ({ state: PROVIDER_USAGE_STATES.SIGNED_OUT }),
+    exec: async (_command, args, options) => {
+      assert.equal(options.timeout, 1000)
+      if (args.includes('--status')) return 'signed in'
+      usageCalls += 1
+      await new Promise((resolve) => setTimeout(resolve, slowMs))
+      return usage
+    },
+  })
+  const agy = async () => (await reader.read()).find((e) => e.id === 'antigravity')
+  const first = await reader.read()
+  assert.equal(first.find((e) => e.id === 'hermes').state, PROVIDER_USAGE_STATES.SIGNED_OUT)
+  assert.equal(first.find((e) => e.id === 'antigravity').pending, true)
+  assert.equal(first.find((e) => e.id === 'hermes').pending, undefined)
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  const done = await agy()
+  assert.equal(done.state, PROVIDER_USAGE_STATES.OK)
+  assert.equal(done.windows[0].usedPct, 27)
+  assert.equal(done.pending, undefined)
+  assert.equal(usageCalls, 1, 'the repeat request picks up the same read')
+
+  // Later refresh: the last number stays while the slow read runs.
+  t += 61_000
+  slowMs = 60
+  const refreshing = await agy()
+  assert.equal(refreshing.pending, true)
+  assert.equal(refreshing.windows[0].usedPct, 27)
+  await new Promise((resolve) => setTimeout(resolve, 80))
+})
+
+test('Antigravity that never answers ends as unavailable, not pending forever', async () => {
+  const reader = createProviderUsageReader({
+    agyTimeoutMs: 30, graceMs: 10, enabledRuntimes: ['agy'], providers: () => [],
+    exec: () => new Promise(() => {}),
+  })
+  assert.equal((await reader.read())[0].pending, true)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  const [ended] = await reader.read()
+  assert.equal(ended.state, PROVIDER_USAGE_STATES.UNAVAILABLE)
+  assert.equal(ended.pending, undefined)
+  assert.ok(PROVIDER_USAGE_GRACE_MS < 9000, 'answers before the page stops waiting')
+  assert.ok(AGY_USAGE_TIMEOUT_MS > PROVIDER_USAGE_TIMEOUT_MS)
 })

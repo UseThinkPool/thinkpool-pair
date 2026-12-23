@@ -417,7 +417,7 @@ if (argv[0] === 'set-default-dir') {
   let d = (argv[1] || '').trim(); if (d.startsWith('~')) d = d.replace(/^~/, os.homedir())
   if (!d) { console.error(`  usage: ${pairCli('set-default-dir', '<dir>')}`); process.exit(1) }
   saveDefaultDir(d)
-  console.log(`  ◆ default project dir set → ${d}\n    New/unbound sessions auto-serve from here — no per-session bind. Takes effect next serve tick.`)
+  console.log(`  ◆ default project dir set → ${d}\n    New/unbound rooms auto-serve from here — no per-room bind. Takes effect next serve tick.`)
   process.exit(0)
 }
 if (argv[0] === 'provider') { const { runProvider } = await import('./provider.mjs'); await runProvider(argv.slice(1)); process.exit(0) }
@@ -8099,7 +8099,7 @@ if (process.env.THINKPOOL_PAIR_AUTOUPDATE === '1' && VERSION) {
     // opted-in service must apply once every lane is safely quiet.
     if (applyRequested) { if (!betweenTurns()) return }
     else if (!isIdle()) return
-    process.stderr.write(`\n  ◆ thinkpool-pair ${pendingUpdate} ready (running ${VERSION}) — restarting to update; the session resumes.\n`)
+    process.stderr.write(`\n  ◆ thinkpool-pair ${pendingUpdate} ready (running ${VERSION}) — restarting to update; the room resumes.\n`)
     shutdown(0, false)   // clean teardown (no farewell banner); service reruns @latest, session-store resumes
   }
   const check = async () => {
@@ -8175,7 +8175,7 @@ if (process.env.THINKPOOL_PAIR_AUTOUPDATE === '1' && VERSION) {
         `\n  ◆ thinkpool-pair ${latest} is out (you're on ${VERSION}).\n` +
         `    To update: stop this bridge (Ctrl-C), then rerun:\n` +
         `      npx thinkpool-pair@latest ${room}\n` +
-        `    Your session resumes on restart (you'll be asked to continue it).\n` +
+        `    Your room resumes on restart (you'll be asked to continue it).\n` +
         `    For hands-off updates with no interruption, install the background\n` +
         `    service: npx thinkpool-pair@latest install-service ${room}\n`)
     } catch { /* offline — never block the session */ }

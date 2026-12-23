@@ -35,6 +35,12 @@ const execFileAsync = promisify(execFileCallback)
 
 export const PROVIDER_USAGE_TIMEOUT_MS = 6000
 export const PROVIDER_USAGE_CACHE_MS = 60_000
+// `agy` is a 330 MB program that also renews its login: after hours idle its two
+// commands together ran past the shared 6 s limit (2026-12-23). It gets longer,
+// and an answer never waits for it past the grace: it goes out as `pending` and
+// the page asks again. Grace stays below the page's 9 s request timeout.
+export const AGY_USAGE_TIMEOUT_MS = 20_000
+export const PROVIDER_USAGE_GRACE_MS = 4000
 // Below PROVIDER_USAGE_TIMEOUT_MS so a slow Claude Code still leaves the saved reading.
 const CLAUDE_LIVE_TIMEOUT_MS = 5000
 export const PROVIDER_USAGE_STATES = Object.freeze({
@@ -713,6 +719,7 @@ const sanitizeEntry = (entry) => {
     sub: String(entry.sub || ''),
     state: Object.values(PROVIDER_USAGE_STATES).includes(entry.state) ? entry.state : PROVIDER_USAGE_STATES.UNAVAILABLE,
     readAt: finite(entry.readAt) ?? Date.now(),
+    ...(entry.pending === true ? { pending: true } : {}),
   }
   if (Array.isArray(entry.windows)) {
     out.windows = entry.windows.map((win) => {
@@ -758,6 +765,8 @@ export function createProviderUsageReader({
   exec = execFileAsync,
   now = () => Date.now(),
   timeoutMs = PROVIDER_USAGE_TIMEOUT_MS,
+  agyTimeoutMs = AGY_USAGE_TIMEOUT_MS,
+  graceMs = PROVIDER_USAGE_GRACE_MS,
   cacheMs = PROVIDER_USAGE_CACHE_MS,
   providers = () => providersWithAnnouncedLabels(loadProviders(), announceProviders()),
   enabledRuntimes = () => agentVisibilityStates(installedAgentCommands()).filter((agent) => agent.enabled).map((agent) => agent.cmd),
@@ -818,14 +827,14 @@ export function createProviderUsageReader({
     if (cmd === 'agy') {
       const nowMs = now()
       try {
-        await exec('agy', ['login', '--status'], { encoding: 'utf8', timeout: timeoutMs, env })
+        await exec('agy', ['login', '--status'], { encoding: 'utf8', timeout: agyTimeoutMs, env })
       } catch (error) {
         // Only a normal non-zero exit from the status command means signed out.
         // ENOENT (agy missing), EACCES, spawn errors and timeouts are unavailable.
         if (execNormalNonZeroExit(error)) return { state: PROVIDER_USAGE_STATES.SIGNED_OUT, readAt: nowMs }
         throw error
       }
-      const out = await exec('agy', ['usage', '--json'], { encoding: 'utf8', timeout: timeoutMs, env })
+      const out = await exec('agy', ['usage', '--json'], { encoding: 'utf8', timeout: agyTimeoutMs, env })
       let payload
       try { payload = JSON.parse(cleanExecText(out)) } catch { throw new Error('agy usage output malformed') }
       const windows = antigravityWindowsFromUsage(payload, nowMs)
@@ -843,7 +852,7 @@ export function createProviderUsageReader({
     return { state: PROVIDER_USAGE_STATES.UNSUPPORTED, readAt: now() }
   }
 
-  const getOrRead = (key, base, readerFn) => {
+  const getOrRead = (key, base, readerFn, limitMs = timeoutMs) => {
     let slot = cache.get(key)
     if (!slot) { slot = { good: null, fetchedAt: 0, retryAfterUntil: 0, failed: false, inflight: null }; cache.set(key, slot) }
     const at = now()
@@ -869,7 +878,7 @@ export function createProviderUsageReader({
     const startedAt = performance.now()
     const promise = (async () => {
       try {
-        const result = await withTimeout(Promise.resolve().then(readerFn), timeoutMs, 'provider usage timed out')
+        const result = await withTimeout(Promise.resolve().then(readerFn), limitMs, 'provider usage timed out')
         const { retryAfterMs, ...data } = result || {}
         const entry = sanitizeEntry({ ...base, ...data, readAt: data.readAt ?? now() })
         slot.good = entry
@@ -901,6 +910,19 @@ export function createProviderUsageReader({
     return promise
   }
 
+  // A slow provider answers with what is known (last good numbers, or none) and
+  // `pending`, while its read keeps running for the next request to pick up.
+  const withinGrace = (key, base, task) => {
+    let timer = null
+    const early = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        const good = pruneExpiredWindows(cache.get(key)?.good, now())
+        resolve({ ...(good || { ...base, state: PROVIDER_USAGE_STATES.UNAVAILABLE, readAt: now() }), pending: true })
+      }, graceMs)
+    })
+    return Promise.race([task, early]).finally(() => clearTimeout(timer))
+  }
+
   const read = async () => {
     const commands = new Set(
       (Array.isArray(enabledRuntimes) ? enabledRuntimes : (typeof enabledRuntimes === 'function' ? enabledRuntimes() : []))
@@ -910,7 +932,9 @@ export function createProviderUsageReader({
     for (const cmd of RUNTIME_ORDER) {
       if (!commands.has(cmd)) continue
       const meta = RUNTIME_META[cmd]
-      tasks.push(getOrRead(meta.id, baseRuntimeEntry(meta), () => readRuntime(cmd)))
+      const base = baseRuntimeEntry(meta)
+      if (cmd === 'agy') tasks.push(withinGrace(meta.id, base, getOrRead(meta.id, base, () => readRuntime(cmd), agyTimeoutMs)))
+      else tasks.push(getOrRead(meta.id, base, () => readRuntime(cmd)))
     }
     let groups = []
     try {

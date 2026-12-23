@@ -11,7 +11,7 @@ not require an inbound port, tunnel, or public IP.
 ## Requirements
 
 - Node.js 18 or newer
-- A thinkpool account and Code session
+- A thinkpool account and a room
 - At least one supported runtime available on the host:
   - Claude
   - Codex
@@ -150,8 +150,8 @@ relaunch the bridge window to apply the new version.
 
 ## Project directories
 
-The account bridge serves sessions from their bound project directories. Set a
-default for new/unbound sessions:
+The account bridge serves rooms from their bound project directories. Set a
+default for new/unbound rooms:
 
 ```bash
 npx thinkpool-pair@latest set-default-dir /path/to/project

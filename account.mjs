@@ -504,7 +504,7 @@ export function runBind(room, dir) {
   const abs = path.resolve(dir || '.')
   if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) { console.error(`✗ not a directory: ${abs}`); process.exit(1) }
   bindDir(r, abs)
-  console.error(`✓ bound ${r} → ${abs}\n  Run \`${PAIR_CLI}\` (or restart it) to serve this session.`)
+  console.error(`✓ bound ${r} → ${abs}\n  Run \`${PAIR_CLI}\` (or restart it) to serve this room.`)
   process.exit(0)
 }
 
@@ -598,7 +598,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
       ? '    (background service — survives reboot, restarts on crash, pinned to this version)\n'
       : `    (run hands-off + auto-updating: ${pairCli('install-service')})\n`
   const _effDefault = loadDefaultDir() || claudeRecentProjectDir() || DEFAULT_DIR
-  process.stderr.write(`\n  ◆ thinkpool-pair — account mode · ${email}\n    New sessions auto-serve from ${_effDefault}${loadDefaultDir() ? ' (your default)' : (claudeRecentProjectDir() ? ' (your most-recent Claude Code project)' : '')}\n    (change it: ${pairCli('set-default-dir', '<dir>')}  ·  one room: ${pairCli('bind', '<code>', '<dir>')})\n${svcHint}`)
+  process.stderr.write(`\n  ◆ thinkpool-pair — account mode · ${email}\n    New rooms auto-serve from ${_effDefault}${loadDefaultDir() ? ' (your default)' : (claudeRecentProjectDir() ? ' (your most-recent Claude Code project)' : '')}\n    (change it: ${pairCli('set-default-dir', '<dir>')}  ·  one room: ${pairCli('bind', '<code>', '<dir>')})\n${svcHint}`)
 
   const children = new Map()   // room -> child process
   // One host-wide safety pool for every live lane in every served room. Plan
@@ -851,7 +851,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
     const readyRoom = [...readyRooms].find((code) => children.get(code)?.connected !== false)
     const child = readyRoom ? children.get(readyRoom) : null
     if (!child) {
-      provReply('master-brief-cleanup-res', { nonce, ok: false, error: 'Open a session with a connected agent to clean this Brief.' })
+      provReply('master-brief-cleanup-res', { nonce, ok: false, error: 'Open a room with a connected agent to clean this Brief.' })
       return
     }
     try {
@@ -1066,7 +1066,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
       const c = Array.isArray(data) ? data[0] : data
       const held = !!c?.held
       const host = c?.holder_host || '?'
-      if (held && !claimHeld) process.stderr.write(`\n  ◆ holding this account — serving your sessions (single active bridge).\n`)
+      if (held && !claimHeld) process.stderr.write(`\n  ◆ holding this account — serving your rooms (single active bridge).\n`)
       else if (!held && claimHeld) process.stderr.write(`\n  ◇ another device (${host}) took over this account — standing by.\n`)
       else if (!held && standbyHost !== host) process.stderr.write(`\n  ◇ another device (${host}) is serving this account — standing by.\n    (this Mac takes over automatically if that device goes offline.)\n`)
       claimHeld = held
@@ -1162,7 +1162,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
       .subscribe((status) => {
         entry.status = pairBusStatusFromRealtime(status)
         if (status === 'SUBSCRIBED') process.stderr.write(`\n  ◆ pair bus subscribed — cross-machine Ensemble reach with your partner.\n`)
-        else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') process.stderr.write(`\n  ◇ pair bus ${status.toLowerCase().replace('_', ' ')} — partner sessions are offline until it reconnects.\n`)
+        else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') process.stderr.write(`\n  ◇ pair bus ${status.toLowerCase().replace('_', ' ')} — partner rooms are offline until it reconnects.\n`)
       })
     pairChannels.set(partnerUid, entry)
   }
@@ -1700,7 +1700,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
       process.stderr.write('\n  ◆ bridge update still queued — an agent became active before the restart boundary.\n')
       return
     }
-    process.stderr.write(`\n  ◆ thinkpool-pair ${pendingUpdate} ready (running ${VERSION}) — restarting account bridge to update; sessions resume.\n`)
+    process.stderr.write(`\n  ◆ thinkpool-pair ${pendingUpdate} ready (running ${VERSION}) — restarting account bridge to update; rooms resume.\n`)
     try {
       const svc = await import('./service.mjs')
       if (svc.serviceActive(null) && svc.applyStagedServiceUpdate(null, pendingUpdate) !== false) return
