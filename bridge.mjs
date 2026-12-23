@@ -52,7 +52,7 @@ import { createPermNotifier, shouldNotifyTurnDone, shouldRecordTurnDone, permiss
 import { resolveProviderEnv, resolveProviderRef, resolveProviderResiliencePolicy, providerNameMap, publicKeyB64, bridgeHostId, announceProviders, listProviders, effectiveLaneModel, sameProviderEnv, providerModel, providerMissing, providerMissingReason, providerChoiceLabels, claudeProviderTargetRefusal } from './providers.mjs'
 import { createMemoryCircuit, providerResilienceCapAdmission } from './provider-resilience.mjs'
 import { validateProviderSwitch, providerSwitchPlan, BUILTIN_PROVIDER } from './switch-provider.mjs'
-import { validateRuntimeSwitch, runtimeSwitchTarget } from './switch-runtime.mjs'
+import { validateRuntimeSwitch, runtimeSwitchTarget, RUNTIME_SWITCH_RUNTIMES } from './switch-runtime.mjs'
 import { createSdkMcpServer, tool, query as claudeQuery } from '@anthropic-ai/claude-agent-sdk'
 import { createRecapQueue, lastRecappedTurnRev, recapDecision, runNativeRecap } from './session-recap.mjs'
 import { z } from 'zod'
@@ -170,7 +170,7 @@ import { PARTNER_ACCESS, bridgeHostControlTransportAllowed, normalizePartnerAcce
 import { createBridgeAutomationsClient } from './code-automations.mjs'
 import { admitScheduledRunExecution, finishScheduledRunWithRetry, isScheduledBackgroundRuntime, pollDueScheduledRuns, releaseScheduledRunExecution, sanitizeScheduledOutcomeIntent, scheduledOutcomeReconciliationComplete, scheduledRunDeadlineRequired, scheduledRunSpawnAdmission, scheduledRunsCapability, scheduledRunsEnabled } from './scheduled-runs.mjs'
 import { acquireScheduledRunAdmission, releaseScheduledRunAdmission } from './scheduled-run-admission.mjs'
-import { SIDE_CONTEXT_KEPT_MESSAGE, SIDE_HANDOFF_FAILED_MESSAGE, SIDE_HANDOFF_PROMPT, SIDE_ROLE_PROMPT, applySideContextTerminal, applySideHandbackRestore, handoffCaptureEvent, handleSideHandbackTurn, normalizeSideContextPreface, requeueSideContextPreface, resolveRestoredSideContextPreface, restoreSideContextState, restoreSideContexts, runSideContextDispatch, scheduleQueuedHandoffsAfterCompaction, shouldScheduleSideContextsAtOpen, sideContextLaneBusy, sideHandbackAdmission, sideSnapshot, startHandoffCapture, takeCarriedSideContexts } from './side-lane.mjs'
+import { SIDE_CONTEXT_KEPT_MESSAGE, SIDE_HANDOFF_FAILED_MESSAGE, SIDE_HANDOFF_PROMPT, SIDE_ROLE_PROMPT, applySideContextTerminal, applySideHandbackRestore, handoffCaptureEvent, handleSideHandbackTurn, normalizeSideContextPreface, requeueSideContextPreface, resolveRestoredSideContextPreface, restoreSideContextState, restoreSideContexts, runSideContextDispatch, scheduleQueuedHandoffsAfterCompaction, shouldScheduleSideContextsAtOpen, sideContextLaneBusy, sideHandbackAdmission, sideSnapshot, startHandoffCapture, takeCarriedSideContexts, restoreSideContextTurnPreface, takeBridgeTurnCarry } from './side-lane.mjs'
 import { acknowledgeWorkerCompletionRead, acknowledgeWorkerCompletions, enqueueWorkerCompletion, normalizeCascadeMetadata, selectWorkerCompletionBatch, workerCompletionPrompt, workerCompletionRecord } from './worker-completion.mjs'
 import { usageReport, creditsReport } from './usage-report.mjs'
 import { claudeReviewPrompt } from './claude-command-catalog.mjs'
@@ -1506,6 +1506,9 @@ function dispatchStructuredTurn(entry, text, {
   // the ordinary active-turn latch.
   entry._initialDispatchPending = false
   syncStructuredTurn(entry)
+  // A rebuilt lane's history must ride inside this turn, never behind it.
+  const carry = takeBridgeTurnCarry(entry, text)
+  text = carry.text
   let accepted = false
   let error = null
   const previousTurnCause = entry._turnCause || null
@@ -1521,9 +1524,15 @@ function dispatchStructuredTurn(entry, text, {
       entry.flush?.()
     }
     if (!trustedTurnCause) entry._turnCause = null
+    if (carry.taken) {
+      // The rebuilt context lost its profile hint too; the next person turn re-adds it.
+      entry.profileHinted = false
+      entry.flush?.()
+    }
     beginStructuredTurn(entry)
   } else {
     if (trustedTurnCause) entry._turnCause = previousTurnCause
+    restoreSideContextTurnPreface(entry, carry.taken)
     syncStructuredTurn(entry)
   }
   if (visibleEvent) {
@@ -1989,6 +1998,9 @@ const announce = () => {
     // "rejoins from a recap of this chat"; WITHOUT it (older bridge, flag absent) it
     // "starts blank". Additive top-level boolean; older clients ignore the unknown key.
     ctxCarry: true,
+    // runtimeSwitchTargets: runtimes this bridge accepts on `runtime-switch`. Absent on
+    // older bridges, where the client must assume claude/codex/hermes only.
+    runtimeSwitchTargets: RUNTIME_SWITCH_RUNTIMES,
     // providerPubKey: the bridge's RSA-OAEP public key (SPKI base64), used by the
     // dashboard to seal a provider's API key so it reaches the bridge without ever
     // crossing the wire in the clear. Computed once (the keypair is stable).
@@ -6281,7 +6293,7 @@ function attachHostControlHandlers (control, guard) {
     reply(true, undefined, true)
   }))
   // ── runtime-switch (2026-08-24) ─────────────────────────────────────────
-  // Cross-RUNTIME move of an existing lane (claude ↔ codex ↔ hermes): the escape
+  // Cross-RUNTIME move of an existing lane (claude ↔ codex ↔ hermes ↔ antigravity): the escape
   // hatch for a lane whose runtime died (Codex plan expiry — the lane, transcript,
   // and worktree are fine; only the runtime is unusable). Sibling of provider-switch
   // above; that wire stays LOCKED, this is a NEW event pair. Every cross-runtime
@@ -6306,6 +6318,8 @@ function attachHostControlHandlers (control, guard) {
     })
     if (!v.ok) return reply(false, v.error)
     if (v.noop) return reply(true, undefined, false)
+    // Refuse before teardown: a missing `agy` must not cost the lane its working agent.
+    if (String(payload?.runtime).trim() === 'antigravity' && !probeAntigravityRuntime().available) return reply(false, 'Antigravity is not installed')
     const done = respawnStructured(term, runtimeSwitchTarget({ runtime: payload?.runtime, provider: payload?.provider, model: payload?.model }))
     if (!done) return reply(false, 'no such live lane')
     process.stderr.write(`\n  ◆ lane ${String(term).slice(0, 8)} switched runtime ${s.runtime || 'claude'} → ${payload?.runtime} (memory reset, transcript kept).\n`)

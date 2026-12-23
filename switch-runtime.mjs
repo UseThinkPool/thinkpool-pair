@@ -5,7 +5,7 @@
    Sibling of switch-provider.mjs (docs/specs/2026-07-05-provider-switch.md,
    contract LOCKED and untouched). The provider switch moves a lane between
    Anthropic-compatible registry rows WITHIN the claude runtime; this module
-   moves a lane BETWEEN runtimes (claude ↔ codex ↔ hermes) — the escape hatch
+   moves a lane BETWEEN runtimes (claude ↔ codex ↔ hermes ↔ antigravity) — the escape hatch
    for a lane whose runtime died (the 2026-08 Codex plan expiry: the lane,
    its transcript, and its worktree are fine; only the runtime is unusable).
 
@@ -17,7 +17,7 @@
 
      R1  missing/unknown runtime          → ok:false error:'unknown runtime'
      R2  claude + unknown provider        → ok:false error:'unknown provider'
-     R3  codex/hermes + provider given    → ok:false error:'provider not applicable'
+     R3  non-claude + provider given      → ok:false error:'provider not applicable'
      R4  same runtime + same provider     → ok:true  noop:true
      R5  same runtime, different provider → ok:false error:'same runtime — use provider switch'
                                           (this event is CROSS-runtime only; a
@@ -37,7 +37,9 @@
 
 import { BUILTIN_PROVIDER, effectiveProvider } from './switch-provider.mjs'
 
-export const RUNTIME_SWITCH_RUNTIMES = Object.freeze(['claude', 'codex', 'hermes'])
+// Also announced to the room as `runtimeSwitchTargets`, so a client offers a target
+// only when the bridge serving that room accepts it.
+export const RUNTIME_SWITCH_RUNTIMES = Object.freeze(['claude', 'codex', 'hermes', 'antigravity'])
 
 /**
  * Validate a runtime-switch request. `currentRuntime`/`currentProvider` describe
@@ -90,7 +92,7 @@ export function runtimeSwitchTarget({ runtime, provider, model } = {}) {
     runtime: rt,
     provider: providerId,
     // model passes only for runtimes whose adapter takes an exact id (hermes);
-    // codex/claude seed from their own catalogs/config, never an inherited id.
+    // codex/claude/antigravity seed from their own catalogs/config, never an inherited id.
     model: rt === 'hermes' && model ? String(model) : null,
   }
 }

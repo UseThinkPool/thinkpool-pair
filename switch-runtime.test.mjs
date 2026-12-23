@@ -43,8 +43,8 @@ test('R2c — claude + unknown provider rejects even without registeredIds (defe
   assert.equal(r.error, 'unknown provider')
 })
 
-test('R3 — codex/hermes target + provider → ok:false "provider not applicable"', () => {
-  for (const rt of ['codex', 'hermes']) {
+test('R3 — codex/hermes/antigravity target + provider → ok:false "provider not applicable"', () => {
+  for (const rt of ['codex', 'hermes', 'antigravity']) {
     for (const bad of ['anthropic', 'zai-glm-53']) {
       const r = validateRuntimeSwitch({ runtime: rt, provider: bad, currentRuntime: 'claude', registeredIds: REG })
       assert.equal(r.ok, false, `rejects ${rt}+${bad}`)
@@ -53,8 +53,8 @@ test('R3 — codex/hermes target + provider → ok:false "provider not applicabl
   }
 })
 
-test('R3b — codex/hermes accept an omitted provider', () => {
-  for (const rt of ['codex', 'hermes']) {
+test('R3b — codex/hermes/antigravity accept an omitted provider', () => {
+  for (const rt of ['codex', 'hermes', 'antigravity']) {
     for (const ok of [undefined, null, '']) {
       const r = validateRuntimeSwitch({ runtime: rt, provider: ok, currentRuntime: 'claude', registeredIds: REG })
       assert.equal(r.ok, true, `accepts ${rt} with ${JSON.stringify(ok)}`)
@@ -107,6 +107,14 @@ test('R6 — valid cross-runtime switches', () => {
     { ok: true, noop: false })
 })
 
+test('R6b — antigravity switches in from and out to every other runtime', () => {
+  for (const other of ['claude', 'codex', 'hermes']) {
+    assert.deepEqual(validateRuntimeSwitch({ runtime: 'antigravity', currentRuntime: other, registeredIds: REG }), { ok: true, noop: false })
+    assert.deepEqual(validateRuntimeSwitch({ runtime: other, currentRuntime: 'antigravity', registeredIds: REG }), { ok: true, noop: false })
+  }
+  assert.deepEqual(validateRuntimeSwitch({ runtime: 'antigravity', currentRuntime: 'antigravity', registeredIds: REG }), { ok: true, noop: true })
+})
+
 test('runtimeSwitchTarget — only hermes carries a model id; claude keeps a custom provider id', () => {
   assert.deepEqual(
     runtimeSwitchTarget({ runtime: 'hermes', model: 'nous:z-ai/glm-5.2' }),
@@ -114,6 +122,9 @@ test('runtimeSwitchTarget — only hermes carries a model id; claude keeps a cus
   assert.deepEqual(
     runtimeSwitchTarget({ runtime: 'codex', model: 'gpt-5.6-terra' }),
     { runtime: 'codex', provider: null, model: null }, 'codex seeds its own catalog, never an inherited id')
+  assert.deepEqual(
+    runtimeSwitchTarget({ runtime: 'antigravity', model: 'claude-opus-4-8' }),
+    { runtime: 'antigravity', provider: null, model: null }, 'antigravity starts on its own default, never an inherited id')
   assert.deepEqual(
     runtimeSwitchTarget({ runtime: 'claude', provider: 'zai-glm-53', model: 'claude-opus-4-8' }),
     { runtime: 'claude', provider: 'zai-glm-53', model: null }, 'claude model comes from the provider config')

@@ -223,6 +223,7 @@ const SOURCE_SHAPE_TESTS = new Set([
   'spawned-lane-policy.wiring.test.mjs',
   'scheduled-runs.test.mjs',
   'session-boot-policy.test.mjs',
+  'side-handoff-carry.test.mjs',
   'side-handoff-r3.test.mjs',
   'side-handoff-r4.test.mjs',
   'side-lane.test.mjs',

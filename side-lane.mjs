@@ -1,4 +1,4 @@
-import { buildRecapFromLog } from './recap.mjs'
+import { appendCurrentPersonRequest, buildRecapFromLog } from './recap.mjs'
 
 export const SIDE_RECAP_CAP = 12_000
 export const SIDE_CONTEXT_CAP = 4
@@ -404,6 +404,19 @@ export function restoreSideContextTurnPreface(entry, taken) {
   if (!entry || !taken) return
   if (taken.recap && !entry.pendingRecap) entry.pendingRecap = taken.recap
   if (taken.checkpoint && !entry.pendingCheckpoint) entry.pendingCheckpoint = taken.checkpoint
+}
+
+// Merge a rebuilt lane's pending recap/checkpoint into a bridge-authored turn.
+// Without this the turn reaches a blank runtime first and the init event sends
+// the recap as a second message behind it: Bring to main then reports that no
+// work was done. A bare slash command keeps the carry pending because wrapping
+// it in prose would stop the runtime from recognising it.
+export function takeBridgeTurnCarry(entry, text) {
+  if (/^\s*\//.test(String(text || ''))) return { text, taken: null }
+  const taken = takeSideContextTurnPreface(entry)
+  const carried = [taken.recap, taken.checkpoint].filter(Boolean)
+  if (!carried.length) return { text, taken: null }
+  return { text: appendCurrentPersonRequest(carried, text), taken }
 }
 
 // Dispatch the queued handoffs into main with injected bridge dependencies.
