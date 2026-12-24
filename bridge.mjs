@@ -156,7 +156,7 @@ import { CONVERSATION_INCLUDES, conversationIncludesFor, formatPeek, isSelfAlias
 import { createStandalonePairResponder, standalonePairIdentity } from './direct-pair-room.mjs'
 import { dispatchPendingRecap, recoverInterruptedTurn, recoverMissingResumeOnce, sendInterruptedContinue, shouldAttemptNativeResume, supersedeInterruptedResume } from './interrupted-resume.mjs'
 import { supersedeDispatchLease } from './dispatch-lease.mjs'
-import { realtimeRecoveryDecision, turnInFlight } from './update-gate.mjs'
+import { awaitingAnswer, realtimeRecoveryDecision, turnInFlight } from './update-gate.mjs'
 import { saveSession, flushSession, deleteSession, loadAll, loadArchived, canResume, loadPtyId, savePtyId, loadNames, saveNames, appendDurableEvents, seedDurableEvents, readDurablePage, readDurableOldestSeq, searchDurableSessionEventsAsync, hasDurableArchive, servesHistoryPage, acknowledgePendingScheduledOutcome, commitRecordedScheduledOutcome, deletePendingScheduledOutcome, loadPendingScheduledOutcome, loadPendingScheduledOutcomes, savePendingScheduledOutcome } from './session-store.mjs'
 import { stampEvent, makeSeqCounter, maxSeq, seqable, capReplayEvents, chunkReplayEvents, boundEventForBroadcast, inlineImageBlocks, ImageEventQueue, imageQueueConfig, uploadCodeImage as uploadCodeImageRequest, appendCurrentPersonRequest, buildCheckpointFromLog, buildRecapFromLog, resolveCheckpointCarry, resolveIdleRestoreCarry, RECAP_CAP, trimmedBeforeSeq, firstSeq } from './event-id.mjs'
 import { createLatestReplayPump, replayChunkRanges, replayViewerKey, requestedReplayIds } from './replay-transport.mjs'
@@ -5598,10 +5598,14 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
         // fail-closed and explicitly retract the stale cards on both clients.
         // A live profile offer card is optional and survives the turn: it keeps
         // the same id, durable row, and notification (no deny broadcast, no
-        // re-raise, no second chime) until the person answers or the lane closes.
+        // re-raise, no second chime) until the person answers, the lane closes, or
+        // it has been ignored for PROFILE_OFFER_MAX_TURNS of their turns.
         const turnDrain = planPendingDrain(entry.pending, { keepProfileOffers: true })
         drainPending(entry, { keepProfileOffers: true })
         for (const pendingId of turnDrain.drainedIds) bcast('code-perm', { term: id, id: pendingId, decision: 'deny', name: 'agent' })
+        // Count before raising this turn's own offers: a new card gets its full
+        // allowance. Only person-sent turns count, never worker or system ones.
+        if (completedCommandCids.length) dropIgnoredProfileOffers(entry)
         entry.learnTurnPending = false
         if (entry.learnedSkillAnnouncements?.length) {
           for (const record of entry.learnedSkillAnnouncements.splice(0)) raiseLearnedSkillCard(record)
@@ -5816,6 +5820,28 @@ function drainPending(s, { keepProfileOffers = false } = {}) {
   }
   // Retract "needs you" banners only for the cards that died (Slice 3).
   s.permNotifier?.clearAll({ keep: new Set(plan.keptIds) })
+}
+
+// A person-sent turn settled while Remember this? cards were showing here. Offers
+// that reached the turn limit are already gone from the store, so retract their
+// cards on every client and settle them with no answer (silent, nothing saved).
+function dropIgnoredProfileOffers(s) {
+  const cards = [...(s?.pending?.entries?.() || [])].filter(([, p]) => p?.payload?.profileOffer?.id)
+  if (!cards.length) return
+  let dropped
+  try {
+    dropped = new Set(profileOfferStore.countTurn(cards.map(([, p]) => p.payload.profileOffer.id), { ownerUid: myServeUid }))
+  } catch { return /* another room holds the store lock; the next turn counts */ }
+  const gone = cards.filter(([, p]) => dropped.has(String(p.payload.profileOffer.id)))
+  if (!gone.length) return
+  cancelPendingDurablePermissions(s, gone.map(([cardId]) => cardId), 'permission_aborted')
+  for (const [cardId, p] of gone) {
+    s.pending.delete(cardId)
+    s.permNotifier?.resolve(cardId)
+    bcast('code-perm', { term: s.id, id: cardId, decision: 'deny', name: 'agent' })
+    try { p.resolve(pendingResolution(p, { decision: 'deny' })) } catch { /* noop */ }
+  }
+  announce()
 }
 
 function supersedePendingDispatch(s) {
@@ -8168,7 +8194,7 @@ if (process.env.THINKPOOL_PAIR_AUTOUPDATE === '1' && VERSION) {
       if (restoredPermissionCleanupPending) void cancelRestoredDurablePermissions()
     }
   })
-  setInterval(() => { try { process.send({ t: 'idle', idle: idleNow(), between: betweenTurns(), webPeer: webPeerPresent() }) } catch { /* parent gone */ } }, 5000).unref()
+  setInterval(() => { try { process.send({ t: 'idle', idle: idleNow(), between: betweenTurns(), answer: awaitingAnswer(sessions), webPeer: webPeerPresent() }) } catch { /* parent gone */ } }, 5000).unref()
 } else if (VERSION) {
   // Foreground run (not the supervised service): it can't self-restart, but
   // nudge once if a newer version is out so a relaunch with @latest picks it up.

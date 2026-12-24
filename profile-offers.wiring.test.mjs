@@ -62,3 +62,30 @@ test('propose_profile is Assistant-room only and carries the owner uid', () => {
   assert.doesNotMatch(proposeBlock, /editAccountProfile/, 'propose_profile only records a pending offer')
   assert.match(block, /'update_profile'[\s\S]{0,3000}editAccountProfile\(profileAccount\(\), args \|\| \{\}\)/)
 })
+
+test('an ignored offer card leaves the lane, every client, and the durable row at the turn limit', () => {
+  const source = bridge.slice(bridge.indexOf('function dropIgnoredProfileOffers(s) {'), bridge.indexOf('function supersedePendingDispatch'))
+  const calls = { cast: [], cancelled: [], notified: [], settled: [], announced: 0 }
+  let dropped = []
+  const drop = new Function('profileOfferStore', 'myServeUid', 'cancelPendingDurablePermissions', 'bcast', 'pendingResolution', 'announce', `${source}; return dropIgnoredProfileOffers`)(
+    { countTurn: (ids, { ownerUid }) => { assert.deepEqual([ids, ownerUid], [['a', 'b'], 'owner']); return dropped } }, 'owner',
+    (_s, ids) => calls.cancelled.push(...ids), (event, payload) => calls.cast.push([event, payload.id, payload.decision]),
+    (_p, result) => result, () => { calls.announced += 1 })
+  const card = (offerId) => ({ payload: { profileOffer: { id: offerId } }, resolve: (result) => calls.settled.push([offerId, result.decision]) })
+  const lane = { id: 'T', pending: new Map([['card-a', card('a')], ['question', { payload: { risk: 'ask' } }], ['card-b', card('b')]]), permNotifier: { resolve: (cardId) => calls.notified.push(cardId) } }
+  drop(lane)
+  assert.equal(lane.pending.size, 3)
+  assert.equal(calls.announced, 0)
+  dropped = ['a']
+  drop(lane)
+  assert.deepEqual([...lane.pending.keys()], ['question', 'card-b'], 'a real question and a newer offer stay')
+  assert.deepEqual(calls, { cast: [['code-perm', 'card-a', 'deny']], cancelled: ['card-a'], notified: ['card-a'], settled: [['a', 'deny']], announced: 1 })
+})
+
+test('only person-sent turns count, and before that turn raises its own offers', () => {
+  const settle = bridge.slice(bridge.indexOf('const turnDrain = planPendingDrain('))
+  const count = settle.indexOf('if (completedCommandCids.length) dropIgnoredProfileOffers(entry)')
+  assert.ok(count > 0)
+  assert.ok(count < settle.indexOf('raiseProfileOfferCard(record)'))
+  assert.ok(count < settle.indexOf('reRaisePendingProfileOffers()'))
+})

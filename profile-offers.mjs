@@ -6,7 +6,8 @@
 // proposing turn settles. Tapping Remember writes exactly the proposed line
 // once through editAccountProfile; Not now discards the proposal; a drained,
 // timed-out, withdrawn, or guest answer leaves it pending so a later pass can
-// raise it again.
+// raise it again. An offer the owner keeps talking past is dropped after
+// PROFILE_OFFER_MAX_TURNS of their turns.
 //
 // Records belong to one account (ownerUid) and one room. Listing, raising, and
 // resolving only ever see records matching the bridge's current account, the
@@ -31,6 +32,10 @@ export const PROFILE_OFFER_LIMITS = Object.freeze({
 export const PROFILE_OFFER_PENDING_MAX = 20
 // Unanswered offers expire so old rooms cannot accumulate pending rows forever.
 export const PROFILE_OFFER_TTL_MS = 30 * 24 * 60 * 60 * 1000
+// An offer still unanswered after this many person-sent turns in the terminal
+// showing its card is dropped, the same as Not now. The count is stored with the
+// record, so a bridge restart never gives an ignored card a fresh start.
+export const PROFILE_OFFER_MAX_TURNS = 5
 // A 'resolving' claim older than this is treated as orphaned even if its pid
 // is still alive (hung write); a live, fresh claim is never released.
 export const PROFILE_OFFER_CLAIM_LEASE_MS = 10 * 60 * 1000
@@ -359,7 +364,30 @@ export function createProfileOfferStore ({ file = profileOffersRoot(), now = () 
       write(state)
       return { ok: true }
     }),
-    /** Explicit Not now: discard the proposal. Nothing else removes it. */
+    /**
+     * One person-sent turn settled while these offers' cards were showing. Counts
+     * the turn on each and removes those that reached the limit. Returns the
+     * removed ids; a record mid-write ('resolving') is never counted or removed.
+     */
+    countTurn: (ids = [], { ownerUid = '', maxTurns = PROFILE_OFFER_MAX_TURNS } = {}) => {
+      const wanted = new Set([...ids].map(String))
+      if (!wanted.size || !validOwner(ownerUid)) return []
+      return withLock(() => {
+        const state = read()
+        const dropped = []
+        let counted = 0
+        for (const record of state.offers) {
+          if (!wanted.has(String(record.id)) || record.status !== 'pending' || String(record.ownerUid || '') !== String(ownerUid)) continue
+          record.turnsShown = (Number(record.turnsShown) || 0) + 1
+          counted += 1
+          if (record.turnsShown >= maxTurns) dropped.push(String(record.id))
+        }
+        if (dropped.length) state.offers = state.offers.filter((item) => !dropped.includes(String(item.id)))
+        if (counted) write(state)
+        return dropped
+      })
+    },
+    /** Explicit Not now: discard the proposal. */
     discard: (id, { ownerUid = '' } = {}) => withLock(() => {
       const state = read()
       const record = state.offers.find((item) => item.id === String(id))

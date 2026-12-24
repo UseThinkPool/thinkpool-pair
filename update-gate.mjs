@@ -6,6 +6,8 @@
    bridge.mjs runs the bridge on import (can't be imported by a test), so the gate
    lives here. */
 
+import { blockingPendingCount } from './profile-offers.mjs'
+
 // Supervisor side: is it safe to restart the account bridge to apply a pending
 // update? True iff a pending update exists, we're not already stopping, EVERY served
 // child is idle (a child reports idle=false while a turn is in flight — that's what
@@ -35,14 +37,24 @@ export function turnInFlight(sessions) {
     const ta = s && (typeof s.session?.turnActive === 'boolean' ? s.session.turnActive : s.turnActive)
     // A permission / question resolver is process-local. Restarting while one is
     // pending destroys the only promise the eventual durable decision can wake,
-    // even when the runtime has temporarily reported turnActive=false.
+    // even when the runtime has temporarily reported turnActive=false. A Remember
+    // this? offer is the exception: it is stored on disk and raised again after a
+    // restart, so it never holds one (Max 2026-12-24: an unanswered offer in an
+    // idle room kept a requested update queued).
     const settled = s?._busyAnn === false && Number(s?._turnRev) > 0
       && Number(s?._settledTurnRev) === Number(s?._turnRev)
     // The same completion receipt drives the room roster. A runtime getter may
     // remain true after its result; only this exact turn's receipt can override it.
     if (s?._initialDispatchPending === true || s?._busyAnn === true
-      || (ta && !settled) || Number(s?.pending?.size || 0) > 0) return true
+      || (ta && !settled) || blockingPendingCount(s?.pending) > 0) return true
   }
+  return false
+}
+
+// Child side: is this room held by a card a person must answer? Lets the
+// dashboard say so instead of implying an agent is still working.
+export function awaitingAnswer(sessions) {
+  for (const s of (sessions?.values?.() || [])) if (blockingPendingCount(s?.pending) > 0) return true
   return false
 }
 
@@ -81,14 +93,15 @@ export function updateRecentlyFailed({ status, statusMtimeMs, version, now, wind
 //   idle       no requested update in flight
 //   preparing  staging the published runtime (network/install), sessions keep running
 //   waiting    staged + requested; holding for a between-turns gap. waitingOn lists the busy rooms
+//              (answer: true when a room is held by a card a person must answer)
 //   restarting at the destructive edge: handing off to the new runtime
-export function describeUpdateStatus({ requested = false, requestedAt = null, target = null, preparing = false, applying = false, childBetween, childIdle, roomNames } = {}) {
+export function describeUpdateStatus({ requested = false, requestedAt = null, target = null, preparing = false, applying = false, childBetween, childIdle, childAnswer, roomNames } = {}) {
   const base = { target: target || null, requestedAt: Number.isFinite(requestedAt) ? requestedAt : null }
   if (applying) return { state: 'restarting', ...base, waitingOn: [] }
   if (preparing) return { state: 'preparing', ...base, waitingOn: [] }
   if (!requested) return { state: 'idle', target: null, requestedAt: null, waitingOn: [] }
   const gate = childBetween instanceof Map ? childBetween : (childIdle instanceof Map ? childIdle : new Map())
   const waitingOn = [...gate].filter(([, ready]) => !ready)
-    .map(([code]) => ({ code, name: (roomNames instanceof Map && roomNames.get(code)) || null }))
+    .map(([code]) => ({ code, name: (roomNames instanceof Map && roomNames.get(code)) || null, ...(childAnswer instanceof Map && childAnswer.get(code) ? { answer: true } : {}) }))
   return { state: 'waiting', ...base, waitingOn }
 }

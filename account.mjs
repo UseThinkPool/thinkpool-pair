@@ -607,6 +607,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
   const hostCapacity = new HostCapacityAuthority()
   const childIdle = new Map()    // room -> bool (last idle report: in the quiet window)
   const childBetween = new Map() // room -> bool (between turns now — safe to restart per Contract #1)
+  const childAnswer = new Map() // room -> bool (a card there needs a person's answer)
   const childPeer = new Map()  // room -> bool (a web client is watching this room)
   const readyRooms = new Set() // child subscribed + restored + announced usable room state
   // Claude usage snapshots ride the existing supervisor↔child IPC. The child
@@ -811,7 +812,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
   // to spawn against — re-read each announce so an add/remove reflects immediately.
   // Both are additive; older clients ignore them (feature: multi-provider BYOK, slice 1).
   const PROVIDER_PUBKEY = publicKeyB64()
-  const updateStatusNow = () => describeUpdateStatus({ requested: applyRequested, requestedAt: updateRequestedAt, target: pendingUpdate, preparing: restartPreparationRunning, applying: applyingUpdate, childBetween, childIdle, roomNames })
+  const updateStatusNow = () => describeUpdateStatus({ requested: applyRequested, requestedAt: updateRequestedAt, target: pendingUpdate, preparing: restartPreparationRunning, applying: applyingUpdate, childBetween, childIdle, childAnswer, roomNames })
   let lastAnnouncedUpdate = ''
   // Presence is throttled (leading + trailing edge), so re-announcing on every
   // child idle report is cheap; only a CHANGED status costs a track().
@@ -1302,6 +1303,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
       readyRooms.delete(room)
       childIdle.set(room, false)   // unknown until it reports → never restart a fresh child
       childBetween.set(room, false)
+      childAnswer.set(room, false)
       childPeer.set(room, false)
       child.on('message', (m) => {
         if (!m) return
@@ -1313,6 +1315,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
         else if (m.t === 'idle') {
           childIdle.set(room, !!m.idle)
           childBetween.set(room, m.between != null ? !!m.between : !!m.idle)
+          childAnswer.set(room, m.answer === true)
           childPeer.set(room, !!m.webPeer)
           announceUpdateStatus()
           void applyIfIdle()
@@ -1475,7 +1478,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
         // ── supervisor child_exit logging (cascade brg-instrument) ─────────────────
         console.log(`child_exit sup=${SUP_ID} room=${room} pid=${child?.pid || '?'} code=${code || '?'}`)
 
-        children.delete(room); readyRooms.delete(room); childIdle.delete(room); childBetween.delete(room); childPeer.delete(room); roomNames.delete(room); roomPartner.delete(room)   // re-served on the next tick
+        children.delete(room); readyRooms.delete(room); childIdle.delete(room); childBetween.delete(room); childAnswer.delete(room); childPeer.delete(room); roomNames.delete(room); roomPartner.delete(room)   // re-served on the next tick
         const released = hostCapacity.releaseRoom(room)
         if (released) {
           for (const peer of children.values()) {

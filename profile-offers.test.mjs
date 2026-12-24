@@ -6,6 +6,7 @@ import path from 'node:path'
 import {
   PROFILE_OFFER_LABELS,
   PROFILE_OFFER_LIMITS,
+  PROFILE_OFFER_MAX_TURNS,
   PROFILE_OFFER_PENDING_MAX,
   PROFILE_OFFER_QUESTION_ID,
   PROFILE_OFFER_TTL_MS,
@@ -429,4 +430,31 @@ test('an API that does not report the change falls back to the request', () => {
   assert.deepEqual(profileChangeFromEdit({ op: 'replace', section: '## Health', match: 'old', text: 'Weight: 80 kg' }, { profile: { revision: 3 } }),
     { op: 'replace', section: 'Health', text: 'Weight: 80 kg', revision: 3 })
   assert.equal(profileChangeFromEdit({ op: 'remove', section: 'Goals', match: 'marathon' }, {}).text, 'marathon')
+})
+
+test('an offer ignored for 5 person turns is dropped, and a restart does not reset the count', () => {
+  const { dir, store } = tmpStore()
+  const { record } = propose(store)
+  const newer = propose(store, { text: 'Lives in Vilnius' }).record
+  assert.equal(PROFILE_OFFER_MAX_TURNS, 5)
+  for (let turn = 1; turn <= 3; turn += 1) assert.deepEqual(store.countTurn([record.id], { ownerUid: OWNER }), [])
+  const restarted = createProfileOfferStore({ file: path.join(dir, 'offers.json') })
+  assert.deepEqual(restarted.countTurn([record.id, newer.id], { ownerUid: OWNER }), [], 'turn 4 keeps it')
+  assert.equal(restarted.pendingForRoom(ROOM, OWNER).length, 2)
+  assert.deepEqual(restarted.countTurn([record.id, newer.id], { ownerUid: OWNER }), [record.id], 'turn 5 drops only the ignored one')
+  assert.deepEqual(restarted.pendingForRoom(ROOM, OWNER).map((item) => item.id), [newer.id])
+  assert.equal(propose(restarted).duplicate, undefined, 'a dropped line can be proposed again later')
+})
+
+test('the turn count never touches another account, a live write, or an offer with no card', () => {
+  const { store } = tmpStore()
+  const { record } = propose(store)
+  const uncarded = propose(store, { text: 'No card showing' }).record
+  for (let i = 0; i < 6; i += 1) assert.deepEqual(store.countTurn([record.id], { ownerUid: OTHER }), [])
+  assert.equal(store.get(record.id).turnsShown, undefined)
+  store.claim(record.id, { ownerUid: OWNER })
+  for (let i = 0; i < 6; i += 1) assert.deepEqual(store.countTurn([record.id], { ownerUid: OWNER }), [])
+  assert.equal(store.get(record.id).status, 'resolving')
+  assert.equal(store.get(uncarded.id).turnsShown, undefined)
+  assert.deepEqual(store.countTurn([], { ownerUid: OWNER }), [])
 })
