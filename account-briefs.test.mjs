@@ -53,7 +53,7 @@ function durableTurnFetch({ authorId = ownerId, term = 'terminal-1', cid = 'turn
       ok: true,
       json: async () => rows ? [{
         author_id: authorId,
-        payload: { __struct: true, kind: 'you', cid, term },
+        payload: { __struct: true, kind: 'you', cid, term, text: 'Check my profile' },
       }] : [],
     }
   }
@@ -77,7 +77,7 @@ test('Brief access allows only the verified owner-authored current turn', async 
     fetchImpl: durableTurnFetch(),
     retryDelays: [0],
   })
-  assert.deepEqual(verdict, { ok: true, code: 'owner_authored' })
+  assert.deepEqual(verdict, { ok: true, code: 'owner_authored', text: 'Check my profile' })
 })
 
 test('Brief access denies a partner claim without reading the durable row', async () => {

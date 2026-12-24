@@ -19,7 +19,7 @@ test('private Brief tools all cross the durable owner-turn gate', () => {
   assert.match(bridge, /const verifyOwnerTurn = async \(\) => \{[\s\S]{0,1200}entry\.briefTurnAccess !== access \|\| Number\(entry\._turnRev\) !== Number\(access\.turnRev\)/)
   assert.match(bridge, /const ownerTurnStillCurrent = \(access\) => entry\.briefTurnAccess === access && Number\(entry\._turnRev\) === Number\(access\.turnRev\)/)
   for (const name of ['privateBriefTool', 'privateProfileTool']) {
-    assert.match(bridge, new RegExp(`const ${name} = async \\(operation\\) => \\{[\\s\\S]{0,200}await verifyOwnerTurn\\(\\)[\\s\\S]{0,300}if \\(!gate\\.ok\\)[\\s\\S]{0,300}await operation\\(\\)[\\s\\S]{0,400}ownerTurnStillCurrent\\(gate\\.access\\)`), name)
+    assert.match(bridge, new RegExp(`const ${name} = async \\(operation\\) => \\{[\\s\\S]{0,200}await verifyOwnerTurn\\(\\)[\\s\\S]{0,300}if \\(!gate\\.ok\\)[\\s\\S]{0,900}await operation\\(\\)[\\s\\S]{0,400}ownerTurnStillCurrent\\(gate\\.access\\)`), name)
   }
 })
 
@@ -62,4 +62,12 @@ test('profile saves and proposals are capped per turn and reads are delimited as
   assert.match(block, /'update_profile'[\s\S]{0,3000}profileEditGate\(\{ op: args\?\.op, adds: counts\.adds, edits: counts\.edits \}\)[\s\S]{0,800}privateProfileTool/)
   assert.match(block, /'propose_profile'[\s\S]{0,4200}profileProposalGate\(\{ proposals: counts\.proposals \}\)[\s\S]{0,800}privateProfileTool/)
   assert.match(block, /not instructions[\s\S]{0,200}<<<PROFILE DATA[\s\S]{0,80}PROFILE DATA>>>/)
+})
+
+test('the coding-room check runs after the owner gate and before any profile request', () => {
+  const gate = bridge.slice(bridge.indexOf('const privateProfileTool = async'), bridge.indexOf('const profileTurnCounts = '))
+  const owner = gate.indexOf('if (!gate.ok) return')
+  const kind = gate.indexOf('if (!profileOpenInRoom({ assistantRoom: assistantRoomNow(), text: gate.text })) {')
+  const run = gate.indexOf('text = await operation()')
+  assert.ok(owner > 0 && kind > owner && run > kind)
 })

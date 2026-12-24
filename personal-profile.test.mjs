@@ -11,6 +11,7 @@ import {
   fetchAccountProfile,
   parseProfile,
   personalRoomHint,
+  profileOpenInRoom,
   serializeProfile,
 } from './personal-profile.mjs'
 import { appendCurrentPersonRequest } from './recap.mjs'
@@ -45,6 +46,7 @@ test('replace and remove need one unique match', () => {
   assert.match(replaced.body, /- Weight: 88 kg \(2027-01-02\)\n- Weight goal: 85 kg/)
   const removed = applyProfileEdit(replaced.body, { op: 'remove', section: 'Basics', match: 'goal' })
   assert.doesNotMatch(removed.body, /goal/)
+  assert.deepEqual(removed.change, { op: 'remove', section: 'Basics', text: 'Weight goal: 85 kg' })
   assert.equal(applyProfileEdit(removed.body, { op: 'remove', section: 'Nope', match: 'x' }).code, 'section_not_found')
   assert.equal(applyProfileEdit(removed.body, { op: 'remove', section: 'Basics', match: 'zzz' }).code, 'item_not_found')
 })
@@ -146,4 +148,13 @@ test('room cache peek reports unknown before the first load and never blocks', a
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(cache.peek('ROOM-1'), { known: true, personal: true, revision: 2 })
   assert.equal(cache.peek('ROOM-2').personal, false)
+})
+
+test('coding rooms keep the profile closed unless the owner names it', () => {
+  const open = (text, assistantRoom = false) => profileOpenInRoom({ assistantRoom, text })
+  for (const text of ['Remember to always branch first', 'remember this', 'remember that I hate tabs', 'forget that', 'add a user profile page', 'the profile tab is broken', 'fix the memory leak', 'what do you know about me', '', undefined]) {
+    assert.equal(open(text), false, `closed: ${text}`)
+    assert.equal(open(text, true), true, `Assistant rooms stay open: ${text}`)
+  }
+  for (const text of ['save this to my profile', 'Check my personal profile for my height', 'add it to my memory', 'what is in my thinkpool profile?', 'delete that from my memories']) assert.equal(open(text), true, `open: ${text}`)
 })

@@ -30,6 +30,13 @@ export const PROFILE_DURABILITY_RULE = 'Only slow-changing facts about the owner
 
 export const PROFILE_OWNER_ONLY_REASON = 'The personal profile is private to the bridge account owner. This turn was not verified as owner-authored, so the profile stayed closed.'
 
+// The profile belongs to Assistant rooms (Maks, 2026-12-24). In a coding room it
+// stays closed unless the owner's own message names it: a plain "remember this"
+// there is about the project, not about the person.
+const PROFILE_NAMED_RE = /\b(?:my|personal|thinkpool)\s+(?:personal\s+|thinkpool\s+)?(?:profile|memory|memories)\b/i
+export const PROFILE_CODING_ROOM_REASON = 'This is a coding room, so the personal profile stayed closed: nothing was read or saved. It opens here only when the owner names it in their message, for example "save this to my profile". Treat "remember this" as a note about the project, and do not retry this call for the current message.'
+export const profileOpenInRoom = ({ assistantRoom = false, text = '' } = {}) => assistantRoom === true || PROFILE_NAMED_RE.test(String(text || ''))
+
 const oneLine = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 const sectionKey = (value) => oneLine(value, PROFILE_SECTION_MAX_CHARS).replace(/^#+\s*/, '').toLowerCase()
 const itemText = (line) => line.replace(/^\s*[-*]\s+/, '').trim()
@@ -86,6 +93,7 @@ export function applyProfileEdit(body, edit = {}) {
   }
 
   let summary
+  let saved = text
   if (op === 'add') {
     if (section.lines.some((line) => isItem(line) && itemText(line).toLowerCase() === text.toLowerCase())) {
       return { ok: true, unchanged: true, body: serializeProfile(doc), summary: `${section.title}: already saved` }
@@ -106,13 +114,14 @@ export function applyProfileEdit(body, edit = {}) {
       summary = `${section.title}: ${text}`
     } else {
       section.lines.splice(index, 1)
-      summary = `${section.title}: removed "${itemText(line).slice(0, 80)}"`
+      saved = itemText(line)
+      summary = `${section.title}: removed "${saved.slice(0, 80)}"`
     }
   }
 
   const next = serializeProfile(doc)
   if (next.length > PROFILE_MAX_CHARS) return fail('profile_full', `The profile would exceed ${PROFILE_MAX_CHARS} characters. Remove or merge stale items first.`)
-  return { ok: true, unchanged: next === serializeProfile(parseProfile(body || PROFILE_TEMPLATE)), body: next, summary }
+  return { ok: true, unchanged: next === serializeProfile(parseProfile(body || PROFILE_TEMPLATE)), body: next, summary, change: { op, section: section.title, text: saved } }
 }
 
 export function normalizeProfileBody(body) {

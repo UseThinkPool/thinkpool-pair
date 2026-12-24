@@ -20,6 +20,8 @@ import {
   profileOffersAdvertisedForKind,
   profileProposalGate,
   profileProposeRefusal,
+  profileChangeFromEdit,
+  profileSavedEvent,
   resolveProfileOffer,
   workerCompletionAllowed,
   createProfileOfferStore,
@@ -403,4 +405,28 @@ test('propose_profile is Assistant-room only, and unknown room kind is not avail
   assert.equal(profileProposeRefusal({ kind: 'assistant', scheduled: true }).code, 'lane_ineligible')
   assert.equal(profileProposeRefusal({ kind: 'assistant', spawnedBy: 'parent-1' }).code, 'lane_ineligible')
   assert.equal(profileProposeRefusal({ kind: 'assistant', mode: 'default' }), null)
+})
+
+test('direct saves build the Memory saved event: one add matches a Remember save', () => {
+  const add = profileChangeFromEdit(
+    { op: 'add', section: 'preferences', text: ' No  spoilers ' },
+    { profile: { revision: 9 }, change: { op: 'add', section: 'Preferences', text: 'No spoilers' } },
+  )
+  assert.deepEqual(profileSavedEvent([add]), { kind: 'profile-saved', section: 'Preferences', text: 'No spoilers', revision: 9 })
+  const removed = profileChangeFromEdit(
+    { op: 'remove', section: 'Goals', match: 'marathon' },
+    { profile: { revision: 10 }, change: { op: 'remove', section: 'Goals', text: 'Run a marathon by 2027' } },
+  )
+  assert.deepEqual(profileSavedEvent([removed]), { kind: 'profile-saved', section: 'Goals', text: 'Run a marathon by 2027', revision: 10, op: 'remove' })
+  assert.deepEqual(profileSavedEvent([add, removed]), {
+    kind: 'profile-saved', section: 'Preferences', text: 'No spoilers', revision: 10,
+    changes: [{ op: 'add', section: 'Preferences', text: 'No spoilers' }, { op: 'remove', section: 'Goals', text: 'Run a marathon by 2027' }],
+  })
+  assert.equal(profileSavedEvent([]), null)
+})
+
+test('an API that does not report the change falls back to the request', () => {
+  assert.deepEqual(profileChangeFromEdit({ op: 'replace', section: '## Health', match: 'old', text: 'Weight: 80 kg' }, { profile: { revision: 3 } }),
+    { op: 'replace', section: 'Health', text: 'Weight: 80 kg', revision: 3 })
+  assert.equal(profileChangeFromEdit({ op: 'remove', section: 'Goals', match: 'marathon' }, {}).text, 'marathon')
 })

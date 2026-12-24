@@ -146,7 +146,7 @@ export const READONLY_THINKPOOL_TOOLS = new Set([
 ])
 // Owner-verified profile tools that never leave the owner's own account and are
 // shown in the room: update_profile applies a direct item edit (explicit owner
-// request, undoable with /profile undo); propose_profile only records a pending
+// request, undoable with /undo); propose_profile only records a pending
 // offer for the owner to confirm on a Remember this? card and writes nothing.
 // Both are low risk and raise no permission card.
 export const UNDOABLE_OWNER_THINKPOOL_TOOLS = new Set(['update_profile', 'propose_profile'])

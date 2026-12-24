@@ -68,7 +68,7 @@ export async function verifyBriefTurnAccess({
       || String(payload?.term || '') !== access.terminalId) {
       return denied('invalid_turn_record', BRIEF_AUTHOR_UNVERIFIED_REASON)
     }
-    return { ok: true, code: 'owner_authored' }
+    return { ok: true, code: 'owner_authored', text: String(payload.text || '') }
   }
   return denied('unverified_author', BRIEF_AUTHOR_UNVERIFIED_REASON)
 }

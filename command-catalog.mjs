@@ -13,7 +13,6 @@ const command = (name, description, route, inputHint, runtimes = ['claude', 'cod
 })
 
 export const CODE_ROOM_COMMANDS = Object.freeze([
-  command('/handoff', 'save a concise checkpoint or handoff', 'handoff', 'optional end goal'),
   command('/side', 'ask or investigate without interrupting this terminal', 'side', 'task'),
   command('/help', 'list commands available in this lane', 'control'),
   command('/status', 'runtime, model, permissions, and busy state', 'control'),
@@ -36,6 +35,8 @@ export const CODE_ROOM_COMMANDS = Object.freeze([
   command('/learn', 'turn this terminal\'s work into a reusable skill (owner approves)', 'runtime', null, ['claude']),
   command('/skills', 'learned skills: list, on, off, auto on|off, keep <id>, discard <id>, restore <name>', 'control', null, ['claude']),
   command('/forget', 'archive a learned skill (owner approves)', 'control', 'name', ['claude']),
+  // Runs in the sender's browser against their own account, on every runtime.
+  command('/undo', 'undo the last memory change', 'profile'),
 ])
 
 // Native catalogs are runtime evidence, never portable session metadata.
@@ -95,8 +96,27 @@ export function commandCatalogForRuntime(runtime, nativeCommands = []) {
   return [...byName.values()]
 }
 
+// What the composer's "/" popup suggests, in this order (Maks, 2026-12-24). Every
+// other catalog command, and any installed skill, still runs when typed in full
+// and is listed by /help: they either have a button, repeat another command, or
+// are easier to ask for in plain words.
+export const POPUP_COMMANDS = Object.freeze([
+  '/side', '/compact', '/clear', '/usage', '/diff', '/recap', '/queue', '/undo',
+])
+
+// Memory belongs to Assistant rooms, and in a coding room "/undo" would read as
+// undoing code. Typing it still works there, because a direct "remember this"
+// can save a memory in any room.
+const ASSISTANT_ROOM_ONLY = new Set(['/undo'])
+
+export function popupCommandsForRuntime(runtime, { assistantRoom = false } = {}) {
+  const id = cleanRuntime(runtime)
+  return POPUP_COMMANDS
+    .map((name) => CODE_ROOM_COMMANDS.find((item) => item.name === name))
+    .filter((item) => item?.runtimes.includes(id) && (assistantRoom || !ASSISTANT_ROOM_ONLY.has(item.name)))
+}
+
 export const commandNeedsInput = (item) => !!String(item?.inputHint || '').trim()
-export const commandRoute = (item) => String(item?.route || 'runtime')
 
 export function commandHelpLine(commands) {
   return (Array.isArray(commands) ? commands : [])

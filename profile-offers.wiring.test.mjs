@@ -34,8 +34,15 @@ test('offers are account-scoped, recovered on restart, and raised only after the
   // No duplicate cards while a live card exists.
   assert.match(raiser, /if \(liveProfileOfferIds\(\)\.has\(String\(record\.id\)\)\) return false/)
   // Card saves emit the durable saved box and never join direct-save notes.
-  assert.match(raiser, /outcome\.action === 'saved'[\s\S]{0,700}pushLog\(entry, savedEvent\)[\s\S]{0,200}bcast\('code-event', \{ term: id, evt: savedEvent \}\)/)
-  assert.doesNotMatch(raiser, /profileSaveNotes|Saved to profile/)
+  assert.match(bridge, /const emitProfileSaved = \(event\) => \{[\s\S]{0,200}pushLog\(entry, savedEvent\)[\s\S]{0,200}bcast\('code-event', \{ term: id, evt: savedEvent \}\)/)
+  assert.match(raiser, /outcome\.action === 'saved'[\s\S]{0,500}emitProfileSaved\(outcome\.event\)/)
+  assert.doesNotMatch(raiser, /profileSaves/)
+})
+
+test('direct saves show the same box once the turn settles, never a control line', () => {
+  assert.match(bridge, /if \(payload\?\.unchanged\) return [\s\S]{0,400}entry\.profileSaves = \[\.\.\.\(entry\.profileSaves \|\| \[\]\), profileChangeFromEdit\(args, payload\)\]/)
+  assert.match(bridge, /if \(entry\.profileSaves\?\.length\) emitProfileSaved\(profileSavedEvent\(entry\.profileSaves\.splice\(0\)\)\)/)
+  assert.doesNotMatch(bridge, /Saved to profile/)
 })
 
 test('optional offers never count as blocking work in the bridge or lifecycle', () => {

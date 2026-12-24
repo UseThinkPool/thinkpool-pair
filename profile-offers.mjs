@@ -17,7 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { learnedDecisionFromCard } from './learned-skills.mjs'
-import { PROFILE_ITEM_MAX_CHARS, PROFILE_REASON_MAX_CHARS, PROFILE_SECTION_MAX_CHARS } from './personal-profile.mjs'
+import { PROFILE_EDIT_OPS, PROFILE_ITEM_MAX_CHARS, PROFILE_REASON_MAX_CHARS, PROFILE_SECTION_MAX_CHARS } from './personal-profile.mjs'
 
 export const PROFILE_OFFER_LABELS = Object.freeze(['Remember', 'Not now'])
 export const PROFILE_OFFER_QUESTION_ID = 'profile_offer'
@@ -439,5 +439,39 @@ export async function resolveProfileOffer({ store, record, result, ownerUid, edi
       revision: Number(profile.revision) || 0,
       ...(payload?.unchanged === true ? { unchanged: true } : {}),
     },
+  }
+}
+
+/**
+ * One direct update_profile save, as the room card shows it. The API names the
+ * stored section and the full item text; an API without `change` falls back to
+ * the request (for remove, the matched fragment is all the bridge knows).
+ */
+export function profileChangeFromEdit(args = {}, payload = {}) {
+  const change = payload?.change || {}
+  const op = PROFILE_EDIT_OPS.includes(args.op) ? args.op : 'add'
+  return {
+    op,
+    section: sectionName(change.section || args.section),
+    text: oneLine(change.text || (op === 'remove' ? args.match : args.text), PROFILE_ITEM_MAX_CHARS),
+    revision: Number(payload?.profile?.revision) || 0,
+  }
+}
+
+/**
+ * The durable transcript event for one turn's direct saves. A single add is
+ * byte-identical to the Remember card's event; `op` marks a single replace or
+ * remove, and `changes` lists every edit when a turn made more than one.
+ */
+export function profileSavedEvent(saves = []) {
+  if (!saves.length) return null
+  const [first] = saves
+  return {
+    kind: 'profile-saved',
+    section: first.section,
+    text: first.text,
+    revision: saves[saves.length - 1].revision,
+    ...(saves.length === 1 && first.op !== 'add' ? { op: first.op } : {}),
+    ...(saves.length > 1 ? { changes: saves.map(({ op, section, text }) => ({ op, section, text })) } : {}),
   }
 }

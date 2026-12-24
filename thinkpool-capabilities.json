@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "bundleVersion": 56,
+  "bundleVersion": 57,
   "contracts": [
     {
       "id": "room-coordination",
-      "version": 20,
+      "version": 21,
       "routes": [
         {
           "id": "room-awareness",
@@ -35,7 +35,7 @@
           "scope": "triggered",
           "tools": ["read_profile", "update_profile", "propose_profile"],
           "trigger": "\\b(about me|my profile|personal profile|what do you know about me|remember (that|this|my|me|i)|forget (that|this|my)|save (that|this) (about|to) me)\\b|\\b(read_profile|update_profile|propose_profile)\\b",
-          "prompt": "When the owner asks what you know about them, refers to their own details, or explicitly asks you to remember, change, or forget something about themselves, use read_profile and update_profile. When you notice a durable fact yourself, use propose_profile with a reason: it only raises a Remember this? card and writes nothing unless the owner taps Remember. All of these work only on turns durably authored by the bridge account owner. Only slow-changing facts that should still be true in about six months belong in the profile: body and health facts, dated medications, constraints, recurring preferences, and long-term goals. Never save or propose plans, purchases, gifts, trips, prices, current games, shows, or books, anything tied to one date or holiday, or your own suggestions. One fact per item, dated in parentheses when it can change; an explicit owner request still wins over this list, but never for secrets or other people's private details. After a direct save, mention it in one short clause; the owner can revert with /profile undo."
+          "prompt": "The personal profile belongs to Assistant rooms. In a coding room leave it closed unless the owner names their profile or memory in the current message; a plain \"remember this\" there is about the project. In an Assistant room, when the owner asks what you know about them, refers to their own details, or explicitly asks you to remember, change, or forget something about themselves, use read_profile and update_profile. When you notice a durable fact yourself, use propose_profile with a reason: it only raises a Remember this? card and writes nothing unless the owner taps Remember. All of these work only on turns durably authored by the bridge account owner. Only slow-changing facts that should still be true in about six months belong in the profile: body and health facts, dated medications, constraints, recurring preferences, and long-term goals. Never save or propose plans, purchases, gifts, trips, prices, current games, shows, or books, anything tied to one date or holiday, or your own suggestions. One fact per item, dated in parentheses when it can change; an explicit owner request still wins over this list, but never for secrets or other people's private details. After a direct save, mention it in one short clause; the owner can revert with /undo."
         },
         {
           "id": "mcp-flight-recorder",
@@ -52,8 +52,8 @@
         {
           "id": "visible-handoff",
           "tools": ["post_to_terminal", "post_to_session"],
-          "trigger": "\\b(hand[ -]?off|tell|send|post)\\b.{0,40}\\b(lane|terminal|room|session|agent)\\b|\\b(post_to_terminal|post_to_session)\\b",
-          "prompt": "When the people want a handoff, read the target once if its current details are not already available, then use post_to_terminal or post_to_session; let the room approval contract handle consent. An agent reached via a cross-post may make one reply back to its injector, and no more."
+          "trigger": "\\b(tell|send|post)\\b.{0,40}\\b(lane|terminal|room|session|agent)\\b|\\bhand[ -]?offs?\\b|\\bhand(ing)? (this|it|that|the work|everything) (off|over|to)\\b|\\b(post_to_terminal|post_to_session)\\b",
+          "prompt": "For a handoff, write the goal, what is done and verified, and what is next. New terminal: open_main_terminal. Existing one or room: read it once, then post_to_terminal or post_to_session. A person or no target: reply here. A cross-posted agent may reply once to its injector, no more."
         },
         {
           "id": "learned-skills",

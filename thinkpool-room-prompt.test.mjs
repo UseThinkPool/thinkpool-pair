@@ -110,7 +110,7 @@ test('every runtime reads current terminal image attachments directly', () => {
 
 test('shared thinkpool contract routes every room capability and honors explicit steering', () => {
   assert.match(THINKPOOL_PROMPT_BUNDLE.hash, /^[a-f0-9]{64}$/)
-  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 56)
+  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 57)
   assert.deepEqual(THINKPOOL_ROUTED_TOOLS, [
     'read_terminal', 'list_sessions', 'read_session', 'search_past_work', 'list_briefs', 'search_briefs', 'read_brief',
     'read_profile', 'update_profile', 'propose_profile', 'read_mcp_flight_recorder', 'project_intelligence', 'post_to_terminal', 'post_to_session', 'propose_skill',
@@ -242,6 +242,10 @@ test('turn guidance avoids periodic full-contract reinjection and routes relevan
   assert.match(visual, /selector-based source matching labeled as fallback/)
   assert.match(visual, /Ordinary verification captures stay inline evidence and must not create cards/)
   assert.match(visual, /Do not duplicate the card renders as inline PNGs/)
+  for (const text of ['hand this off to a new terminal', 'Write a handoff for Conrad', 'hand it over to the landing page terminal', 'hand off']) {
+    assert.match(buildThinkPoolTurnGuidance({ text, promptIndex: 2 }), /visible-handoff: For a handoff, write the goal/, text)
+  }
+  assert.doesNotMatch(buildThinkPoolTurnGuidance({ text: 'On the other hand, this offset is wrong.', promptIndex: 2 }), /visible-handoff:/)
   const lookup = buildThinkPoolTurnGuidance({ text: 'Look up the latest provider docs.', promptIndex: 3 })
   assert.doesNotMatch(lookup, /external-research:|metered research lane|call research/i)
   assert.equal(buildThinkPoolTurnGuidance({ text: 'Continue.', promptIndex: 3, forceFull: true }), THINKPOOL_RUNTIME_TURN_REMINDER)
