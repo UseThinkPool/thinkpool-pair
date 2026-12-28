@@ -174,7 +174,7 @@ import { PARTNER_ACCESS, bridgeHostControlTransportAllowed, normalizePartnerAcce
 import { createBridgeAutomationsClient } from './code-automations.mjs'
 import { admitScheduledRunExecution, finishScheduledRunWithRetry, isScheduledBackgroundRuntime, pollDueScheduledRuns, releaseScheduledRunExecution, sanitizeScheduledOutcomeIntent, scheduledOutcomeReconciliationComplete, scheduledRunDeadlineRequired, scheduledRunSpawnAdmission, scheduledRunsCapability, scheduledRunsEnabled } from './scheduled-runs.mjs'
 import { acquireScheduledRunAdmission, releaseScheduledRunAdmission } from './scheduled-run-admission.mjs'
-import { SIDE_CONTEXT_KEPT_MESSAGE, SIDE_HANDOFF_FAILED_MESSAGE, SIDE_HANDOFF_PROMPT, SIDE_ROLE_PROMPT, applySideContextTerminal, applySideHandbackRestore, handoffCaptureEvent, handleSideHandbackTurn, normalizeSideContextPreface, requeueSideContextPreface, resolveRestoredSideContextPreface, restoreSideContextState, restoreSideContexts, runSideContextDispatch, scheduleQueuedHandoffsAfterCompaction, shouldScheduleSideContextsAtOpen, sideContextLaneBusy, sideHandbackAdmission, sideSnapshot, startHandoffCapture, takeCarriedSideContexts, restoreSideContextTurnPreface, takeBridgeTurnCarry } from './side-lane.mjs'
+import { SIDE_CONTEXT_KEPT_MESSAGE, SIDE_HANDOFF_FAILED_MESSAGE, SIDE_HANDOFF_PROMPT, SIDE_ROLE_PROMPT, applySideContextTerminal, applySideHandbackRestore, handoffCaptureEvent, handleSideHandbackTurn, normalizeSideContextPreface, requeueSideContextPreface, resolveRestoredSideContextPreface, restoreSideContextState, restoreSideContexts, runSideContextDispatch, scheduleQueuedHandoffsAfterCompaction, shouldScheduleSideContextsAtOpen, sideContextLaneBusy, sideHandbackAdmission, sideSnapshot, startHandoffCapture, takeCarriedSideContexts, restoreSideContextTurnPreface, takeBridgeTurnCarry, normalizeSidePastes, sideTaskPrompt } from './side-lane.mjs'
 import { acknowledgeWorkerCompletionRead, acknowledgeWorkerCompletions, enqueueWorkerCompletion, normalizeCascadeMetadata, selectWorkerCompletionBatch, workerCompletionPrompt, workerCompletionRecord } from './worker-completion.mjs'
 import { usageReport, creditsReport } from './usage-report.mjs'
 import { claudeReviewPrompt } from './claude-command-catalog.mjs'
@@ -6559,6 +6559,7 @@ channel
         const child = sessions.get(payload.id)
         const task = String(payload.sideTask).trim()
         const sideFiles = Array.isArray(payload.files) ? payload.files : []
+        const sidePastes = normalizeSidePastes(payload.pastes)
         const by = String(payload.by || 'A room member')
         const sideName = termNames[payload.id] || 'Side lane'
         if (!child) {
@@ -6574,17 +6575,15 @@ channel
           return
         }
         child.hop = 0
-        const childEvent = { kind: 'you', text: task, by, ...(sideFiles.length ? { files: sideFiles } : {}) }
+        const childEvent = { kind: 'you', text: task, by, ...(sideFiles.length ? { files: sideFiles } : {}), ...(sidePastes.length ? { pastes: sidePastes } : {}) }
         const parentEvent = { kind: 'side-started', sideId: payload.id, sideName, task, by }
         pushLog(parent, parentEvent); bcast('code-event', { term: sideParent, evt: parentEvent })
         const snapshot = sideSnapshot(parent.log.filter((event) => event.cid !== parentEvent.cid))
         const sidePaths = sideFiles
           .map((file) => canonicalRoomFilePath(file, { updir: UPDIR }))
           .filter(Boolean)
-        const taskWithFiles = sidePaths.length
-          ? `${task}\n\n${sidePaths.map((filePath) => `"${filePath}"`).join(' ')}`
-          : task
-        const basePrompt = snapshot ? `${snapshot}\n\n--- side task ---\n${taskWithFiles}` : taskWithFiles
+        const taskWithAttachments = sideTaskPrompt({ task, pastes: sidePastes, filePaths: sidePaths })
+        const basePrompt = snapshot ? `${snapshot}\n\n--- side task ---\n${taskWithAttachments}` : taskWithAttachments
         const prompt = prependAttachedImageGuidance(basePrompt, nativeImageCandidates(sideFiles, { updir: UPDIR }).length > 0)
         const readyImages = await waitForNativeImages(sideFiles, { updir: UPDIR })
         const nativeImages = child.runtime === 'codex' || child.runtime === 'hermes' || child.runtime === 'opencode' || child.runtime === 'antigravity' || child.runtime === 'claude'

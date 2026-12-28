@@ -31,6 +31,31 @@ Unresolved questions or risks. Include this section only if something is unresol
 The recommended next action.
 Aim for 200 words or fewer. Do not continue the investigation and do not address the reader conversationally.`
 
+// Pasted text staged beside `/side`. The web sends it as { text, lines, chars }
+// so both readers show a collapsed pill; the agent reads the full text fenced.
+export function normalizeSidePastes(value, max = 5) {
+  return (Array.isArray(value) ? value : [])
+    .filter((paste) => typeof paste?.text === 'string' && paste.text)
+    .slice(0, max)
+    .map(({ text }) => ({ text, lines: text.split('\n').length, chars: text.length }))
+}
+
+// Fence longer than any backtick run inside, so pasted Markdown cannot break out.
+const fencePaste = (text) => {
+  let longest = 0
+  for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length)
+  const mark = '`'.repeat(Math.max(3, longest + 1))
+  return `${mark}\n${text}\n${mark}`
+}
+
+export function sideTaskPrompt({ task, pastes = [], filePaths = [] } = {}) {
+  return [
+    String(task || '').trim(),
+    ...normalizeSidePastes(pastes).map((paste) => fencePaste(paste.text)),
+    filePaths.map((filePath) => `"${filePath}"`).join(' '),
+  ].filter(Boolean).join('\n\n')
+}
+
 export const SIDE_MAIN_TURN_PROMPT = `A room member chose Bring to main.
 Read the side-lane handoff below, incorporate the relevant findings into the main lane's current work, and respond now. If the handoff recommends a next step that is already authorized and in scope, take it; otherwise explain the concrete impact on the current work.`
 
