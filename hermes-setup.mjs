@@ -29,6 +29,19 @@ export function hermesCatastrophicGuardPath(options = {}) {
   return path.join(path.dirname(hermesGuardPath(options)), HERMES_CATASTROPHIC_FILENAME)
 }
 
+// Hermes runs an INSTALLED copy of the guard, so a bridge update alone leaves an
+// existing profile on the old rules. Bring that copy up to date before a lane
+// starts. Never creates one: a profile that was never set up stays that way.
+export function refreshHermesCatastrophicGuard({
+  homeDir = os.homedir(), env = process.env, platform = process.platform, fsImpl = fs,
+  source = fs.readFileSync(new URL('./catastrophic-command-guard.mjs', import.meta.url), 'utf8'),
+} = {}) {
+  const installed = hermesCatastrophicGuardPath({ homeDir, env, platform })
+  if (!fsImpl.existsSync(installed) || fsImpl.readFileSync(installed, 'utf8') === source) return false
+  atomicWrite(installed, source, { fsImpl, mode: 0o600 })
+  return true
+}
+
 function atomicWrite(filePath, content, { fsImpl = fs, mode = 0o600 } = {}) {
   fsImpl.mkdirSync(path.dirname(filePath), { recursive: true })
   const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}`

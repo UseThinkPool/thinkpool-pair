@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { AcpClient } from './acp-client.mjs'
 import { HermesEventMapper, hermesToolFor } from './hermes-event-mapper.mjs'
 import { probeHermesRuntime } from './hermes-probe.mjs'
+import { refreshHermesCatastrophicGuard } from './hermes-setup.mjs'
 import { HERMES_PLAN_SAFE_MCP_TOOLS, HERMES_QUESTION_MCP_TOOL, hermesExactInventory, hermesPolicyEnv, hermesRoleFor } from './hermes-policy.mjs'
 import { startCodexMcpHttp } from './codex-mcp-http.mjs'
 import { autoAllow, classifyRisk } from './claude-session.mjs'
@@ -277,6 +278,8 @@ export function startHermesSession({
       // boot much later. Re-check immediately before every real ACP process so
       // a removed/changed delegation hook cannot ride a stale startup verdict.
       if (command === HERMES_COMMAND && clientFactory === createAcpClient) {
+        // A failed refresh keeps the installed guard, which the probe still checks.
+        try { refreshHermesCatastrophicGuard() } catch (error) { process.stderr.write(`  ◇ Hermes guard refresh failed: ${error?.message || error}\n`) }
         const profile = probeHermesRuntime({ command, env: childEnv, strictBootstrap: true })
         if (!profile.available) throw new Error(`Hermes profile safety check failed: ${profile.reason || 'runtime unavailable'}`)
         // The executable is the installed venv Python, never the mutable

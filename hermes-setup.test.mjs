@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import YAML from 'yaml'
-import { hermesCatastrophicGuardPath, hermesGuardPath, setupHermesRuntime } from './hermes-setup.mjs'
+import { hermesCatastrophicGuardPath, hermesGuardPath, refreshHermesCatastrophicGuard, setupHermesRuntime } from './hermes-setup.mjs'
 
 const tempHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tp-hermes-setup-'))
 
@@ -144,6 +144,21 @@ test('Hermes setup restores the prior config and guard when safety verification 
     assert.equal(fs.statSync(catastrophicPath).mode & 0o777, 0o640)
     assert.equal(fs.statSync(fake.allowlistPath).mode & 0o777, 0o640)
     assert.ok(Math.abs(fs.statSync(guardPath).mtimeMs - originalGuardMtime) < 0.01)
+  } finally { fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+test('a bridge update refreshes an installed Hermes guard, and never installs one', () => {
+  const home = tempHome()
+  try {
+    const options = { homeDir: home, env: { HOME: home }, platform: process.platform }
+    const installed = hermesCatastrophicGuardPath(options)
+    assert.equal(refreshHermesCatastrophicGuard(options), false)
+    assert.equal(fs.existsSync(installed), false)
+    fs.mkdirSync(path.dirname(installed), { recursive: true })
+    fs.writeFileSync(installed, 'old guard\n')
+    assert.equal(refreshHermesCatastrophicGuard(options), true)
+    assert.equal(fs.readFileSync(installed, 'utf8'), fs.readFileSync(new URL('./catastrophic-command-guard.mjs', import.meta.url), 'utf8'))
+    assert.equal(refreshHermesCatastrophicGuard(options), false)
   } finally { fs.rmSync(home, { recursive: true, force: true }) }
 })
 
