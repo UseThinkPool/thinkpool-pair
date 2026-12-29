@@ -280,7 +280,7 @@ test('restart while the side lane is preparing surfaces one clear interrupted li
   assert.equal(plan.action, 'interrupt')
   assert.equal(plan.clearRequest, true)
   assert.equal(plan.notice.text, SIDE_HANDOFF_INTERRUPTED_MESSAGE)
-  assert.match(plan.notice.text, /interrupted by a restart.*press Bring to main again/i)
+  assert.match(plan.notice.text, /restart interrupted the handoff.*press Bring to main again/i)
   assert.equal(planSideHandbackRestore(null), null)
 })
 

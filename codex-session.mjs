@@ -1415,14 +1415,14 @@ export function startCodexSession({ cwd, model, models = [], serviceTier: initia
               stallRetryRequested = false
               retryAttempt = true
               armTurnLiveness({ retry: true, recoveryAttempt: stallRecoveryAttempt })
-              emitRaw({ kind: 'note', text: 'retrying the stalled turn on a fresh connection' })
+              emitRaw({ kind: 'note', text: 'The turn stalled. Trying again on a new connection.' })
             }
             const outcome = await runExec(prompt, next.options)
             if (outcome?.preTurnInitFailure) {
               if (!execInitRetryUsed && !ended && !aborted && !stallGiveupRequested) {
                 execInitRetryUsed = true
                 armTurnLiveness({ retry: true, recoveryAttempt: stallRecoveryAttempt })
-                emitRaw({ kind: 'note', text: 'Codex initialization failed before the turn started; retrying once with a fresh thinkpool connection.' })
+                emitRaw({ kind: 'note', text: 'Codex couldn’t start. Trying once more on a new connection.' })
                 continue
               }
               emitTurnBoundary({ kind: 'error', message: outcome.message, recoverable: true })
@@ -1433,7 +1433,7 @@ export function startCodexSession({ cwd, model, models = [], serviceTier: initia
           stallRetryRequested = false
           retryAttempt = true
           armTurnLiveness({ retry: true, recoveryAttempt: stallRecoveryAttempt })
-          emitRaw({ kind: 'note', text: 'retrying the stalled turn on a fresh connection' })
+          emitRaw({ kind: 'note', text: 'The turn stalled. Trying again on a new connection.' })
           continue
         }
         break

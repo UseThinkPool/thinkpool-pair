@@ -6,13 +6,13 @@ export const SIDE_CONTEXT_SUMMARY_CAP = 3200
 
 export const SIDE_HANDOFF_BROUGHT_LINE = 'Brought to main.'
 export const SIDE_HANDOFF_BUSY_LINE = 'Queued for main. It starts when main finishes its current turn.'
-export const SIDE_HANDOFF_FAILED_MESSAGE = 'Couldn’t prepare a handoff — try again.'
+export const SIDE_HANDOFF_FAILED_MESSAGE = 'Couldn’t prepare a handoff. Try again.'
 export const SIDE_HANDOFF_PARENT_GONE_MESSAGE = 'The main terminal is no longer available.'
-export const SIDE_HANDOFF_INTERRUPTED_MESSAGE = 'Handoff interrupted by a restart — press Bring to main again.'
+export const SIDE_HANDOFF_INTERRUPTED_MESSAGE = 'A restart interrupted the handoff. Press Bring to main again.'
 export const SIDE_HANDOFF_INTERRUPTED_RESET_MESSAGE = 'Handoff interrupted. Press Bring to main again.'
-export const SIDE_HANDOFF_QUEUE_FULL_MESSAGE = 'Couldn’t bring it to main — main already has 4 handoffs waiting. Try again after main catches up.'
-export const SIDE_HANDOFF_ADMISSION_BUSY_MESSAGE = 'A new turn started on the side lane — press Bring to main again.'
-export const SIDE_CONTEXT_KEPT_MESSAGE = 'Side-lane handoff still queued; it will be included with the next message.'
+export const SIDE_HANDOFF_QUEUE_FULL_MESSAGE = 'Couldn’t bring it to main. Main already has 4 handoffs waiting. Try again after it catches up.'
+export const SIDE_HANDOFF_ADMISSION_BUSY_MESSAGE = 'A new turn started on the side lane. Press Bring to main again.'
+export const SIDE_CONTEXT_KEPT_MESSAGE = 'The side lane’s handoff is waiting. It goes in with your next message.'
 
 export const SIDE_ROLE_PROMPT = `You are a thinkpool side lane attached to a main terminal.
 Focus first on reading, searching, comparing, and answering the side task. You are a full agent and share the main terminal's working directory, so coordinate through thinkpool Peer before changing files that another lane may be editing. Do not make edits unless a person explicitly asks for them in this side lane. Keep the investigation self-contained; the main terminal receives nothing until a person chooses Bring to main.`
@@ -454,7 +454,7 @@ export async function runSideContextDispatch(entry, deps = {}) {
   const admission = await deps.ensureHostLane(entry)
   if (typeof deps.isLive === 'function' && !deps.isLive(entry)) return { status: 'unavailable', reason: 'The main terminal closed' }
   if (!admission?.ok) {
-    const reason = admission?.reason || 'The host cannot start another agent runtime yet'
+    const reason = admission?.reason || 'this computer can’t start another agent yet'
     deps.noteQueued?.(entry, reason)
     return { status: 'refused', reason }
   }

@@ -313,12 +313,14 @@ test('context usage is refreshed against the compaction threshold after compacti
   Q.contextUsage = { ...CAPTURED_400K, totalTokens: 24_620, percentage: 6 }
   init(Q)
   s.sendTurn('hi')
-  Q.out.push({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 366_511 } })
+  Q.out.push({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 366_511, post_tokens: 24_620 } })
   await waitFor(() => events.some((e) => e.kind === 'usage' && e.ctx))
   const usage = events.findLast((e) => e.kind === 'usage' && e.ctx)
   assert.deepEqual(usage.ctx, {
     used: 24_620, max: 367_000, pct: 7, model: 'claude-opus-5-6', autoCompact: true,
   })
+  const compaction = events.find((e) => e.kind === 'compaction')
+  assert.deepEqual([compaction.preTokens, compaction.postTokens], [366_511, 24_620], 'the room can say the size before and after')
   s.end()
 })
 

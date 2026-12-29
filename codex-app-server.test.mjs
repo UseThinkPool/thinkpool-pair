@@ -891,7 +891,7 @@ test('Codex watchdog recovers a silent cold App Server bootstrap through one exe
   await waitFor(() => execSpawned === 1 && events.some((event) => event.kind === 'result'))
   assert.equal(events.filter((event) => event.kind === 'active-status' && /still active/.test(event.message || '')).length, 1)
   assert.equal(events.filter((event) => event.kind === 'error' && /aborting the hung call/.test(event.message)).length, 1)
-  assert.equal(events.filter((event) => event.kind === 'note' && /fresh connection/.test(event.text)).length, 1)
+  assert.equal(events.filter((event) => event.kind === 'note' && /new connection/.test(event.text)).length, 1)
   assert.equal(execSpawned, 1)
   session.end()
 })

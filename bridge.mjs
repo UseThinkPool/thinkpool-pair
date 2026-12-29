@@ -1558,7 +1558,7 @@ function mainLaneBusyForSideContexts(entry) {
 
 // A refused handoff stays queued; tell main why once per distinct reason.
 function noteSideContextQueuedInMain(entry, reason) {
-  const text = `Side-lane handoff queued for main: ${String(reason || 'it will retry when main is ready').replace(/[.\s]+$/, '')}.`
+  const text = `The side lane’s handoff is waiting: ${String(reason || 'it will retry when main is ready').replace(/[.\s]+$/, '')}.`
   if (entry._sideContextQueuedNotice === text) return
   entry._sideContextQueuedNotice = text
   const evt = { kind: 'control', text, tone: 'caution' }
@@ -3338,6 +3338,14 @@ function restoredTurnOpen(log) {
   return false
 }
 
+// A refusal or tip concerns only the person who asked, so the app draws it on their
+// screen alone (`onlyFor`). Without a known sender it stays visible to everyone.
+function postRefusal(entry, text, by) {
+  const evt = { kind: 'control', text, cid: randomUUID(), ...(by ? { onlyFor: by } : {}) }
+  pushLog(entry, evt)
+  bcast('code-event', { term: entry.id, evt })
+}
+
 function emitCodexCompactionControl(entry, text, by = null) {
   const evt = { kind: 'control', text, by }
   pushLog(entry, evt)
@@ -3375,7 +3383,10 @@ async function runCodexCompaction(entry, request = {}) {
   }
   if (nativeCompacted === true) {
     armCompactionCheckpoint(entry)
-    const evt = { kind: 'compaction', trigger: 'manual', preTokens, by: request.by, native: true }
+    // Codex reports the new size while it compacts; an unchanged one is not a result.
+    const used = entry.lastUsage?.ctx?.used
+    const postTokens = used > 0 && used < preTokens ? used : null
+    const evt = { kind: 'compaction', trigger: 'manual', preTokens, postTokens, by: request.by, native: true }
     pushLog(entry, evt)
     bcast('code-event', { term: entry.id, evt })
     bcast('code-event', { term: entry.id, evt: { kind: 'compact', status: 'done', ts: Date.now() } })
@@ -3384,13 +3395,13 @@ async function runCodexCompaction(entry, request = {}) {
   }
   if (nativeCompacted == null) {
     bcast('code-event', { term: entry.id, evt: { kind: 'compact', status: 'done', ts: Date.now() } })
-    emitCodexCompactionControl(entry, 'Native compaction is still settling; existing context was preserved.', request.by)
+    emitCodexCompactionControl(entry, 'Codex is still compacting. The context was kept.', request.by)
     entry.flush?.()
     return
   }
   if (entry.session.clearContext?.() === false) {
     bcast('code-event', { term: entry.id, evt: { kind: 'compact', status: 'done', ts: Date.now() } })
-    emitCodexCompactionControl(entry, 'Codex context compaction unavailable right now', request.by)
+    emitCodexCompactionControl(entry, 'Couldn’t start compacting. Try again in a moment.', request.by)
     return
   }
   const carry = resolveCheckpointCarry(recap, entry.pendingCheckpoint)
@@ -6569,7 +6580,7 @@ channel
         autoNameTerminal(payload.id, task)
         const hostAdmission = await ensureHostLane(child)
         if (!hostAdmission.ok) {
-          const message = hostAdmission.reason || 'This bridge machine cannot start another agent runtime yet.'
+          const message = hostAdmission.reason || 'This computer can’t start another agent yet.'
           bcast('side-open-failed', { id: payload.id, parent: sideParent, message })
           endStructured(payload.id)
           return
@@ -6744,8 +6755,7 @@ channel
     if (!side?.sideParent || side.sideParent !== payload?.parent) return
     const by = String(payload?.by || 'A room member')
     if (side.sideHandback || side.session?.turnActive || laneBusyOf(side)) {
-      const busy = { kind: 'control', text: 'Finish or stop the current side-lane turn before bringing it to main.', by }
-      stampEvent(busy); pushLog(side, busy); bcast('code-event', { term: payload.term, evt: busy })
+      postRefusal(side, 'Finish or stop this turn before bringing it to main.', by)
       return
     }
     const request = {
@@ -6781,7 +6791,7 @@ channel
     }
     if (!hostAdmission.ok) {
       side.sideHandback = null
-      const failed = { kind: 'control', text: hostAdmission.reason || 'The host cannot start another agent runtime yet.', by, tone: 'caution' }
+      const failed = { kind: 'control', text: hostAdmission.reason || 'This computer can’t start another agent yet.', by, tone: 'caution' }
       stampEvent(failed); pushLog(side, failed); bcast('code-event', { term: payload.term, evt: failed })
       side.flush?.(); announce()
       return
@@ -6795,7 +6805,7 @@ channel
     if (!dispatched.accepted) {
       releaseRejectedColdStart(side, hostAdmission)
       side.sideHandback = null
-      const failed = { kind: 'control', text: 'Couldn’t start the handoff — try again.', by }
+      const failed = { kind: 'control', text: 'Couldn’t start the handoff. Try again.', by }
       stampEvent(failed); pushLog(side, failed); bcast('code-event', { term: payload.term, evt: failed })
       side.flush?.(); announce()
       return
@@ -6948,13 +6958,14 @@ channel
       pushLog(s, evt)
       bcast('code-event', { term: payload.term, evt })
     }
+    const refuse = (why) => postRefusal(s, why, payload.by)
     const admitRuntimeTurn = async ({ echo = false } = {}) => {
       const admission = await ensureHostLane(s)
       if (admission.ok) return admission
       if (echo) echoYou()
       const evt = {
         kind: 'error',
-        message: admission.reason || 'This bridge machine cannot start another agent runtime yet. Close a running lane and retry.',
+        message: admission.reason || 'This computer can’t start another agent yet. Close a terminal and try again.',
         recoverable: true,
       }
       pushLog(s, evt)
@@ -6989,7 +7000,7 @@ channel
         // fall back to the lane's chosen repo root, never silently to the bridge checkout.
         const cwd = s.cwd || s.repoRoot || process.cwd()
         ctlLine(gitDiffReport({ cwd }))
-      } catch { ctlLine('Working-tree diff unavailable outside a readable Git checkout') }
+      } catch { refuse('There is no Git checkout here to compare.') }
       return
     }
     const findMatch = text.match(/^\/find(?:\s+([\s\S]+))?$/i)
@@ -7014,7 +7025,7 @@ channel
     const fastCommand = text.match(/^\/fast(?:\s+(on|off|status))?\s*$/i)
     if (fastCommand) {
       if (s.runtime !== 'codex' && s.runtime !== 'claude') {
-        ctlLine('Fast mode is available only for Codex and Claude.')
+        refuse('Fast mode works only with Codex and Claude.')
         return
       }
       const action = fastCommand[1]?.toLowerCase() || 'status'
@@ -7023,7 +7034,7 @@ channel
         return
       }
       if (s.session?.turnActive) {
-        ctlLine('finish or stop the current turn before switching speed')
+        refuse('Finish or stop this turn before changing the speed.')
         return
       }
       const nextTier = action === 'on' ? 'fast' : 'default'
@@ -7031,15 +7042,15 @@ channel
         // Claude's per-model catalog (supportedModels) arrives on the session's first turn;
         // until then "unsupported" only means "unknown", and the message must say so.
         const catalogLoaded = s.runtime !== 'claude' || (Array.isArray(s.session?.models) && s.session.models.length > 0)
-        ctlLine(catalogLoaded
-          ? 'Fast mode is unavailable for this model.'
-          : 'Fast mode availability is unknown until this lane\u2019s first turn loads the model list; try again after it.')
+        refuse(catalogLoaded
+          ? 'Fast mode isn’t available for this model.'
+          : 'Fast mode can’t be checked yet. Send a message first, then try again.')
         return
       }
       beginJournalDispatch()
       if (s.session?.setServiceTier?.(nextTier) === false) {
         finishJournalDispatch()
-        ctlLine(`Couldn’t switch ${structuredRuntimeMetadata(s.runtime)?.label || 'agent'} speed for this lane.`)
+        refuse('Couldn’t change the speed in this terminal.')
         return
       }
       finishJournalDispatch()
@@ -7061,10 +7072,10 @@ channel
       const current = s.repoRoot ? path.basename(s.repoRoot) : repoLabel
       const wanted = rm[1].trim()
       const known = repoNames(repoCatalog).join(', ') || 'none discovered'
-      if (!wanted) { ctlLine(`repo: ${current} — available: ${known}. Send /repo <name> before this terminal's first message.`); return }
-      if (s.managedWorktree?.dir || s.cwd || s.session?.started) { ctlLine(`this terminal already works in ${current}; open a new terminal and send /repo ${wanted} before its first message.`); return }
+      if (!wanted) { refuse(`This terminal works in ${current}. Available: ${known}. Send /repo <name> before its first message to change it.`); return }
+      if (s.managedWorktree?.dir || s.cwd || s.session?.started) { refuse(`This terminal already works in ${current}. Open a new one and send /repo ${wanted} before its first message.`); return }
       const choice = resolveRepoChoice(wanted, repoCatalog)
-      if (choice.error) { ctlLine(`/repo: ${choice.error}`); return }
+      if (choice.error) { refuse(`/repo: ${choice.error}`); return }
       s.repoRoot = choice.repo.dir
       s.flush?.()
       ctlLine(`repo → ${choice.repo.name}`)
@@ -7074,15 +7085,15 @@ channel
     if (mm) {
       if (mm[1]) {
         if ((s.runtime === 'hermes' || s.runtime === 'antigravity') && s.pendingModelSwitch) {
-          ctlLine(`finish the current ${s.runtime === 'hermes' ? 'Hermes' : 'Antigravity'} model switch before choosing another model`)
+          refuse('The last model switch is still running. Try again when it finishes.')
           return
         }
         if (s.runtime === 'antigravity' && Array.isArray(s.models) && s.models.length && !modelCatalogValues(s.models).has(mm[1])) {
-          ctlLine(`Couldn’t switch to ${mm[1]} because it is not in this host's Antigravity model list.`)
+          refuse(`Couldn’t switch to ${mm[1]}. It isn’t in this computer’s Antigravity model list.`)
           return
         }
         if (s.runtime === 'codex' && !modelCatalogValues(s.models).has(mm[1])) {
-          ctlLine(`Couldn’t switch to ${mm[1]} because it is not available for this Codex account.`)
+          refuse(`Couldn’t switch to ${mm[1]}. This Codex account doesn’t have it.`)
           return
         }
         // Claude: once the SDK catalog is loaded, an id it does not list is a typo, not a
@@ -7092,7 +7103,7 @@ channel
           const base = (v) => String(v || '').replace(/\[1m\]$/i, '')
           const known = new Set([...modelCatalogValues(s.session.models)].map(base))
           if (!known.has(base(mm[1]))) {
-            ctlLine(`Couldn’t switch to ${mm[1]} because this Claude account does not list that model. Use /model to pick from the list.`)
+            refuse(`Couldn’t switch to ${mm[1]}. This Claude account doesn’t have it. Send /model to pick from the list.`)
             return
           }
         }
@@ -7104,7 +7115,7 @@ channel
         s._modelSwitchCommandCid = turnCid
         if (s.session.setModel(mm[1]) === false) {
           finishJournalDispatch()
-          ctlLine(`finish or stop the current ${structuredRuntimeMetadata(s.runtime)?.label || 'agent'} turn before switching models`)
+          refuse('Finish or stop this turn before switching models.')
           return
         }
         s.serviceTier = s.session.serviceTier
@@ -7130,7 +7141,7 @@ channel
         ctlLine(deferred ? `switching model → ${mm[1]} when the current turn finishes` : `switched model → ${mm[1]}`)
         if (previousServiceTier === 'fast' && s.serviceTier !== 'fast') ctlLine('Fast mode turned off because this model does not support it.')
       }
-      else { ctlLine('use /model <name> to switch — e.g. opus, sonnet, haiku') }
+      else { refuse('Send /model <name> to switch, for example opus, sonnet or haiku.') }
       return
     }
     if (/^\/clear\s*$/.test(text)) {
@@ -7139,11 +7150,11 @@ channel
       // live turn's state (claude-session sendTurn) and would wipe s.log under it — refuse,
       // the same way /model and /fast refuse mid-turn.
       if (s.runtime === 'claude' && s.session?.turnActive) {
-        ctlLine('finish or stop the current turn before clearing context')
+        refuse('Finish or stop this turn before clearing the context.')
         return
       }
       if (s.runtime === 'antigravity') {
-        ctlLine('Antigravity terminals cannot clear context in place yet; open a new Antigravity terminal for a fresh conversation.')
+        refuse('Antigravity terminals can’t clear their context yet. Open a new one to start fresh.')
         return
       }
       if (s.runtime === 'codex' || s.runtime === 'hermes') {
@@ -7162,7 +7173,7 @@ channel
           // The runtime did NOT take the command: say so and keep the context. Wiping the
           // log and announcing "context cleared" here would be a lie the agent disproves
           // on its next answer.
-          ctlLine('Couldn’t clear context right now; the agent runtime did not accept the command. Try again in a moment.')
+          refuse('Couldn’t clear the context. Try again in a moment.')
           return
         } else transitionCommand(s, turnCid, 'dispatched')
       }
@@ -7222,7 +7233,7 @@ channel
       // queueing it. The SDK does not steer a slash, so sendTurn would start a second turn
       // under the live one and the room would later print a false "nothing to compact".
       if (s.session?.turnActive) {
-        ctlLine('finish or stop the current turn before compacting', { tone: 'caution' })
+        refuse('Finish or stop this turn before compacting.')
         return
       }
       const hostAdmission = await admitRuntimeTurn()
@@ -7240,7 +7251,7 @@ channel
         s.compacting = false
         s.compactBy = null
         bcast('code-event', { term: payload.term, evt: { kind: 'compact', status: 'done', ts: Date.now() } })
-        ctlLine('Couldn’t start compaction right now; the agent runtime did not accept the command. Try again in a moment.', { tone: 'caution' })
+        ctlLine('Couldn’t start compacting. Try again in a moment.', { tone: 'caution' })
       } else transitionCommand(s, turnCid, 'dispatched')
       return
     }
@@ -7276,21 +7287,21 @@ channel
           return
         }
         const raisesCard = ['keep', 'discard', 'review', 'restore'].includes(verb)
-        if (raisesCard && s.session?.turnActive) { ctlLine('finish or stop the current turn first; a card raised mid-turn is withdrawn when the turn ends'); return }
+        if (raisesCard && s.session?.turnActive) { refuse('Finish or stop this turn first.'); return }
         if (verb === 'keep' || verb === 'discard' || verb === 'review') {
           const record = learnedSkills.pending().find((item) => item.id === arg)
-          if (!record) { ctlLine(`No pending proposal "${arg}". Run /skills to list them.`); return }
-          if (!s.learnedSkillsUi) { ctlLine('Open a Claude terminal to review learned skills.'); return }
+          if (!record) { refuse(`No pending proposal "${arg}". Send /skills to list them.`); return }
+          if (!s.learnedSkillsUi) { refuse('Open a Claude terminal to review learned skills.'); return }
           s.learnedSkillsUi.review(record)
           return
         }
         if (verb === 'restore') {
-          if (!s.learnedSkillsUi) { ctlLine('Open a Claude terminal to restore learned skills.'); return }
+          if (!s.learnedSkillsUi) { refuse('Open a Claude terminal to restore learned skills.'); return }
           s.learnedSkillsUi.restore(arg)
           return
         }
-        ctlLine('Usage: /skills [list | on | off | auto on | auto off | keep <id> | discard <id> | restore <name>]')
-      } catch (error) { ctlLine(`Learned skills unavailable: ${error?.message || error}`) }
+        refuse('Usage: /skills [list | on | off | auto on | auto off | keep <id> | discard <id> | restore <name>]')
+      } catch (error) { refuse(`Learned skills unavailable: ${error?.message || error}`) }
       return
     }
     // Personal profile (docs/specs/2026-12-11-personal-profile.md). The bridge only
@@ -7307,24 +7318,24 @@ channel
         const kind = await roomKindCache.get().catch(() => null)
         const assistant = isAssistantRoom(kind, (profile.personalRooms || []).includes(String(room)))
         ctlLine(`Personal profile of this bridge's account \u00b7 ${assistant ? 'Assistant room: agents read it here' : 'Coding room: not loaded here'} \u00b7 revision ${profile.revision || 0} \u00b7 ${String(profile.body || '').length} characters \u00b7 /undo`)
-      } catch (error) { ctlLine(`Personal profile unavailable: ${error?.message || error}`) }
+      } catch (error) { refuse(`Personal profile unavailable: ${error?.message || error}`) }
       return
     }
     const forgetCommand = text.match(/^\/forget(?:\s+(\S+))?\s*$/)
     if (forgetCommand) {
       const name = forgetCommand[1] || ''
-      if (!learnedSkills.active().some((skill) => skill.name === name)) { ctlLine(`No learned skill named "${name}". Run /skills to list them.`); return }
-      if (!s.learnedSkillsUi) { ctlLine('Open a Claude terminal to forget learned skills.'); return }
-      if (s.session?.turnActive) { ctlLine('finish or stop the current turn first; a card raised mid-turn is withdrawn when the turn ends'); return }
+      if (!learnedSkills.active().some((skill) => skill.name === name)) { refuse(`No learned skill named "${name}". Send /skills to list them.`); return }
+      if (!s.learnedSkillsUi) { refuse('Open a Claude terminal to forget learned skills.'); return }
+      if (s.session?.turnActive) { refuse('Finish or stop this turn first.'); return }
       s.learnedSkillsUi.forget(name)
       return
     }
     if (/^\/recap\s*$/.test(text)) {
-      if (s.runtime !== 'claude') { ctlLine('Recaps are available in Claude terminals.'); return }
+      if (s.runtime !== 'claude') { refuse('Recaps work only in Claude terminals.'); return }
       ctlLine('Writing a recap…')
       requestLaneRecap(s, { reason: 'manual', by: payload.by })
-        .then((outcome) => { if (!outcome.ok) ctlLine(`No recap: ${outcome.message}`) })
-        .catch((error) => ctlLine(`No recap: ${error?.message || error}`))
+        .then((outcome) => { if (!outcome.ok) refuse(`No recap: ${outcome.message}`) })
+        .catch((error) => refuse(`No recap: ${error?.message || error}`))
       return
     }
     if (/^\/usage\s*$/.test(text)) {
@@ -7332,7 +7343,7 @@ channel
       return
     }
     if ((s.runtime === 'codex' || s.runtime === 'claude') && /^\/review(?:\s|$)/.test(text) && (s.flowSessionId || s.flowRole || s.sliceType === 'review')) {
-      ctlLine('Native /review is unavailable in Dispatch and reviewer lanes; their immutable review contract already owns scope and authority')
+      refuse('/review isn’t available in worker and reviewer terminals. They already have a fixed review task.')
       return
     }
     // Claude has no headless native /review (its own is a PR/subagent workflow the room
@@ -7341,17 +7352,17 @@ channel
     const claudeReview = s.runtime === 'claude' ? text.match(/^\/review(?:\s+([\s\S]+))?$/) : null
     const learnRequest = text.match(/^\/learn(?:\s+([\s\S]+))?$/)
     if (learnRequest && !learnedLaneEligible(s)) {
-      ctlLine('/learn works in ordinary Claude terminals (not Codex, Hermes, Dispatch, reviewer or scheduled lanes).')
+      refuse('/learn works only in ordinary Claude terminals.')
       return
     }
     if (learnRequest && s.session?.turnActive) {
-      ctlLine('finish or stop the current turn before running /learn')
+      refuse('Finish or stop this turn before running /learn.')
       return
     }
     // The review prompt has no leading slash, so a busy Claude lane would fold it into the
     // running turn as a steer instead of running a separate read-only review. Refuse.
     if (claudeReview && s.session?.turnActive) {
-      ctlLine('finish or stop the current turn before starting a review')
+      refuse('Finish or stop this turn before starting a review.')
       return
     }
     autoNameTerminal(payload.term, payload.body != null ? String(payload.body) : text)
@@ -7581,17 +7592,13 @@ channel
     const s = payload?.term && sessions.get(payload.term)
     if (s && STRUCTURED_MODES.has(payload.mode)) {
       if (structuredModeLocked(s) && payload.mode !== s.mode) {
-        const evt = { kind: 'control', text: `This ${s.flowRole || 'review'} lane is structurally locked to ${s.mode}; Dispatch and reviewer restrictions take precedence.` }
-        pushLog(s, evt)
-        bcast('code-event', { term: payload.term, evt })
+        postRefusal(s, `This ${s.flowRole || 'review'} terminal’s permissions are fixed and can’t be changed.`, payload.by)
         announce()
         return
       }
       if (s.runtime === 'codex' || s.runtime === 'hermes') {
         if (!s.session.setMode(payload.mode)) {
-          const evt = { kind: 'control', text: `finish or stop the current ${structuredRuntimeMetadata(s.runtime)?.label || 'agent'} turn before switching permissions` }
-          pushLog(s, evt)
-          bcast('code-event', { term: payload.term, evt })
+          postRefusal(s, 'Finish or stop this turn before changing the permissions.', payload.by)
           announce()
           return
         }
@@ -7616,18 +7623,12 @@ channel
     if (!s) return
     const available = reasoningEffortsForLane(s.runtime, s)
     if (!available.includes(payload.level)) {
-      const evt = { kind: 'control', text: payload.level === 'ultra'
-        ? 'Ultra is unavailable for this model.'
-        : `Reasoning effort ${payload.level || 'unknown'} is unavailable for this model.` }
-      pushLog(s, evt)
-      bcast('code-event', { term: payload.term, evt })
+      postRefusal(s, `${payload.level === 'ultra' ? 'Ultra' : `Thinking power ${payload.level || 'unknown'}`} isn’t available for this model.`, payload.by)
       bcast('code-event', { term: payload.term, evt: { kind: 'effort', level: s.effort || 'high' } })
       return
     }
     if (s.session?.turnActive) {
-      const evt = { kind: 'control', text: 'finish or stop the current turn before switching thinking power' }
-      pushLog(s, evt)
-      bcast('code-event', { term: payload.term, evt })
+      postRefusal(s, 'Finish or stop this turn before changing the thinking power.', payload.by)
       // The client already painted the requested level; put the lane's real one back.
       bcast('code-event', { term: payload.term, evt: { kind: 'effort', level: s.effort || 'high' } })
       return

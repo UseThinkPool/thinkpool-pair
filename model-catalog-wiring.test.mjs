@@ -37,5 +37,5 @@ test('Codex Fast mode is a bridge control whose confirmed tier survives restart'
 
 test('Codex model controls reject ids outside the lane account catalog before mutating state', () => {
   assert.match(source, /s\.runtime === 'codex' && !modelCatalogValues\(s\.models\)\.has\(mm\[1\]\)/)
-  assert.match(source, /not available for this Codex account/)
+  assert.match(source, /This Codex account doesn’t have it/)
 })

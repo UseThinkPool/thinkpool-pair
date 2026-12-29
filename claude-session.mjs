@@ -1166,7 +1166,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
             // count before compaction. Emit a real recap card the room can pin.
             if (m.subtype === 'compact_boundary') {
               forceFullReminder = true
-              emit({ kind: 'compaction', trigger: m.compact_metadata?.trigger || 'auto', preTokens: m.compact_metadata?.pre_tokens ?? null })
+              emit({ kind: 'compaction', trigger: m.compact_metadata?.trigger || 'auto', preTokens: m.compact_metadata?.pre_tokens ?? null, postTokens: m.compact_metadata?.post_tokens ?? null })
               // Refresh the ctx% meter RIGHT AFTER compaction — it otherwise only updates at
               // turn-end, so the mode row kept showing the stale PRE-compaction window
               // ("ctx 90% even though we just compacted", Max 2026-07-02). Re-query the live
@@ -1343,7 +1343,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
               const wasActive = turnActive
               turnActive = false
               sessionId = null; persistedSessionId = null   // never resume the dead id again
-              emit({ kind: 'note', text: 'previous session not found — continuing on a fresh one' })
+              emit({ kind: 'note', text: 'The previous session wasn’t found. Continuing in a new one.' })
               const oldInput = input
               input = makeInputStream()
               try { oldInput.end() } catch { /* noop */ }
@@ -1496,7 +1496,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
       if (RECOVERABLE.test(msg) && restartCount < RESTART_MAX) {
         restartCount++
         observeRecovery('stream_reconnect', { failureClass: 'network' })
-        emit({ kind: 'note', text: `connection dropped — reconnecting (${restartCount}/${RESTART_MAX})` })
+        emit({ kind: 'note', text: `Connection dropped. Reconnecting (${restartCount} of ${RESTART_MAX}).` })
         // End the OLD input stream before swapping — else its generator leaks
         // (suspended forever) and a turn pushed into it after the throw is silently
         // lost (push returns false on an ended stream, so sendTurn can surface it).
@@ -1604,8 +1604,8 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
       // Match sendTurn's block shape: a slash command goes clean; a normal turn keeps the reminder.
       input.push(/^\s*\//.test(replay) ? [{ type: 'text', text: replay }] : [{ type: 'text', text: replay }, { type: 'text', text: lastTurnReminder || roomReminder(replay, { forceFull: true }) }])
       emitRaw({ kind: 'note', text: replay === CLAUDE_STALL_CONTINUATION_PROMPT
-        ? 'continuing the stalled turn on a fresh connection (the original prompt was not replayed)'
-        : 'retrying the stalled turn on a fresh connection' })
+        ? 'The turn stalled. Continuing on a new connection, without repeating your message.'
+        : 'The turn stalled. Trying again on a new connection.' })
     } else if (wasActive) {
       // No continuation: close the turn with the canonical aborted boundary so the room
       // leaves "working" and the transcript does not auto-continue on the next resume.
