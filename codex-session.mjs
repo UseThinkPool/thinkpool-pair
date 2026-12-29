@@ -27,7 +27,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
-import { buildCodexAppServerArgs, codexAppServerGate, createCodexAppServer } from './codex-app-server.mjs'
+import { buildCodexAppServerArgs, CODEX_ROOM_TOOL_TIMEOUT_SEC, codexAppServerGate, createCodexAppServer } from './codex-app-server.mjs'
 import { CodexEventMapper } from './codex-event-mapper.mjs'
 import { startCodexMcpHttp } from './codex-mcp-http.mjs'
 import { CODEX_THINKPOOL_FIRST_TURN_PREAMBLE, buildThinkPoolTurnGuidance, createRoomContextSelector, usesFullThinkPoolReminder } from './thinkpool-room-prompt.mjs'
@@ -508,6 +508,7 @@ export function buildCodexExecArgs({ sessionId, model, serviceTier, effort, sand
     // enrichment. A failed handshake must abort this invocation so Codex
     // cannot continue after spawn_terminal vanished from its callable set.
     args.push('-c', 'mcp_servers.thinkpool.required=true')
+    args.push('-c', `mcp_servers.thinkpool.tool_timeout_sec=${CODEX_ROOM_TOOL_TIMEOUT_SEC}`)
   }
   // Both fresh `exec` and `exec resume` accept repeatable --image flags. Only
   // bridge-derived absolute paths reach this layer; relative values are ignored
@@ -1469,6 +1470,11 @@ export function startCodexSession({ cwd, model, models = [], serviceTier: initia
     },
     get usageSnapshot() { return latestUsageSnapshot },
     get turnActive() { return turnActive || compactActive },
+    // A room tool that waits for a person (opening the first worker) is not a stall.
+    async holdForPerson(promise) {
+      awaitingUser++
+      try { return await promise } finally { awaitingUser = Math.max(0, awaitingUser - 1); touchActivity() }
+    },
     get canSteer() { return !!(appServer && appServer.alive !== false && appServerThreadReady && !appServerDisabled) },
     get started() { return turnActive || compactActive || !!child || !!(appServer && appServer.alive !== false) },
     sendTurn(text, options = {}) {

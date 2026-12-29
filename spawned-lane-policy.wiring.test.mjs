@@ -10,7 +10,7 @@ const read = (file) => readFileSync(join(BRIDGE, file), 'utf8')
 // ── bridge.mjs — the ONE gate: requestRoomDecision short-circuits on spawnedBy ──
 test('requestRoomDecision resolves a spawned lane BEFORE any room rule or card', () => {
   const src = read('bridge.mjs')
-  assert.match(src, /import \{ spawnedLaneDecision \} from '\.\/spawned-lane-policy\.mjs'/, 'imports the pure policy module')
+  assert.match(src, /import \{[^}]*\bspawnedLaneDecision\b[^}]*\} from '\.\/spawned-lane-policy\.mjs'/, 'imports the pure policy module')
 
   const fnAt = src.indexOf('const requestRoomDecision = async (req) => {')
   assert.ok(fnAt > -1, 'requestRoomDecision exists')
@@ -69,7 +69,7 @@ test('Hermes ordinary policy still requires request_user_input (keep both sides 
 // ── session files — every cross-post card site is gated for spawned lanes ──────
 test('claude-session gates cross-post cards for spawned lanes before bypass auto-allow', () => {
   const src = read('claude-session.mjs')
-  assert.match(src, /import \{ WORKER_CROSSPOST_REASON, WORKER_QUESTION_REASON \} from '\.\/spawned-lane-policy\.mjs'/)
+  assert.match(src, /import \{ WORKER_CROSSPOST_REASON, WORKER_DECLINED_REASON, WORKER_QUESTION_REASON \} from '\.\/spawned-lane-policy\.mjs'/)
   assert.match(src, /startClaudeSession\(\{[^}]*spawned = false/s, 'accepts a spawned flag')
   const posts = src.split('post_to_')
   // post_to_terminal and post_to_session branches each carry the spawned deny.

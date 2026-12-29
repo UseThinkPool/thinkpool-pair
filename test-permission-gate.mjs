@@ -2,7 +2,12 @@
 /* Contract test for the structured-session permission gate.
    Enforces docs/specs/2026-06-15-paired-permission-safe-doc-writes.md.
    Run: node bridge/test-permission-gate.mjs  (exit 0 = all invariants hold) */
-import { classifyRisk, isSafeDocWrite, autoAllow } from './claude-session.mjs'
+import { classifyRisk, isSafeDocWrite as safeDocWrite, autoAllow as gate } from './claude-session.mjs'
+
+// The terminal's project folder: safe-doc writes are exempt only inside it.
+const cwd = '/Users/max/Projects/thinkpool'
+const isSafeDocWrite = (toolName, input) => safeDocWrite(toolName, input, cwd)
+const autoAllow = (o) => gate({ cwd, ...o })
 
 let fails = 0
 const ok = (cond, msg) => { if (!cond) { console.error('✗', msg); fails++ } else { console.log('✓', msg) } }

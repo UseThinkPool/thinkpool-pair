@@ -96,6 +96,7 @@ const EXPLICIT_SUITE = [
   ['sanitize-resume.test.mjs', MOCKS],
   ['claude-session-resilience.test.mjs', MOCKS],
   ['claude-session-continuation.test.mjs', MOCKS],
+  ['claude-session-recovery.test.mjs', MOCKS],
   ['claude-parity.test.mjs', MOCKS],
   ['haiku-suggest-provider.test.mjs', MOCKS],
   ['terminal-name.test.mjs', TEST],
@@ -107,6 +108,9 @@ const EXPLICIT_SUITE = [
   ['scheduled-runs.test.mjs', TEST],
   ['scheduled-run-admission.test.mjs', TEST],
   ['pair-bus.test.mjs', TEST],
+  ['room-privacy.test.mjs', TEST],
+  ['worker-approval.test.mjs', TEST],
+  ['owner-token-env.wiring.test.mjs', TEST],
   ['cloud-session-transcript.test.mjs', TEST],
   ['direct-pair-room.test.mjs', TEST],
   ['cross-session-relay-name.test.mjs', TEST],
@@ -193,6 +197,7 @@ const SUITE = [...EXPLICIT_SUITE, ...discoveredSuite]
 // of product behavior. The packed harness reports the exact skip count and runs
 // every remaining behavioral contract against the clean-installed artifact.
 const SOURCE_SHAPE_TESTS = new Set([
+  'owner-token-env.wiring.test.mjs',
   'provider-missing.wiring.test.mjs',
   'crosspost-hop.wiring.test.mjs',
   'mfa-resilience.wiring.test.mjs',

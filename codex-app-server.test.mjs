@@ -108,6 +108,7 @@ test('App Server args preserve provider, peer MCP, and shared git writable root'
     '-c', 'model_provider="custom"',
     '-c', 'mcp_servers.thinkpool.url="http://127.0.0.1:1234/mcp"',
     '-c', 'mcp_servers.thinkpool.required=true',
+    '-c', 'mcp_servers.thinkpool.tool_timeout_sec=3600',
     '-c', 'sandbox_workspace_write.writable_roots=["/repo/.git"]',
   ])
 })

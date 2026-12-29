@@ -71,3 +71,32 @@ export function spawnedLaneDecision ({ req = {}, sliceType = null } = {}) {
   // (4) Otherwise a worker: no card (matches the lane's bypassPermissions autonomy).
   return { decision: 'allow', reason: 'Spawned worker lane: no room card.' }
 }
+
+// ── Opening the first worker (2026-12-29) ─────────────────────────────────────
+// A worker never asks for permission, so a terminal that does ask needs a person's
+// approval before it opens one. One approval covers the terminal, across restarts.
+// The card has its own tool name: spawn_terminal is tied to the retired Dispatch
+// preview in the web app and in saved decisions.
+export const WORKER_APPROVAL_TOOL = 'mcp__thinkpool__open_workers'
+export const WORKER_DECLINED_REASON = 'Opening a worker was not approved in the room. No worker was opened. Do not retry: do the work in this terminal, or ask what to do instead.'
+export const isWorkerOpenTool = (toolName) => /(?:^|[^a-z])spawn_terminal$/i.test(String(toolName || ''))
+
+/** Resolve to 'allow' or 'deny'. Workers opened at the same moment share one card. */
+export function approveWorkers (entry, { input = {}, raise, onApproved } = {}) {
+  if (entry.mode === 'bypassPermissions' || entry.workersApproved === true) return Promise.resolve('allow')
+  entry.workerApproval ||= (async () => {
+    let decision = 'deny'
+    try {
+      decision = await raise({
+        toolName: WORKER_APPROVAL_TOOL,
+        input: { name: String(input?.name || '').slice(0, 80), task: String(input?.task || '').slice(0, 400) },
+        risk: 'high',
+      })
+    } catch { /* a broken card path denies */ }
+    if (decision !== 'allow' && decision !== 'always') return 'deny'
+    // Switching to bypass clears open cards as allowed. That is not this approval.
+    if (entry.mode !== 'bypassPermissions') { entry.workersApproved = true; onApproved?.() }
+    return 'allow'
+  })().finally(() => { entry.workerApproval = null })
+  return entry.workerApproval
+}

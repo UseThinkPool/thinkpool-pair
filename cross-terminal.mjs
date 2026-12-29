@@ -1017,19 +1017,20 @@ export const PEER_MCP_TOOLS = Object.freeze([
 // Render the list_sessions roster from the supervisor's room list. `rooms` is
 // [{ code, name }]; `thisRoom` is excluded defensively (the supervisor already
 // drops it). Mirrors formatPeek's no-arg roster shape so the agent reads one voice.
-export const formatPairRoster = (rooms, { thisRoom, error } = {}) => {
+export const formatPairRoster = (rooms, { thisRoom, error, note } = {}) => {
   if (error) return String(error)
   const seen = new Set()
   const list = (Array.isArray(rooms) ? rooms : []).filter((r) => {
     if (!r || !r.code || r.code === thisRoom || seen.has(r.code)) return false
     seen.add(r.code); return true
   })
+  if (!list.length && note) return `No other rooms can be reached from here. ${note}`
   if (!list.length) return 'No other sessions of yours are open right now. (Cross-session reach is limited to rooms this account is running here, plus your partner\'s rooms in the same pair.)'
   // `host` is set for a Tier-2 cross-MACHINE room (it lives on a partner's Mac,
   // reached over the pair bus); a same-machine Tier-1 room has none. Rendering the
   // host tells the agent (and the people) which rooms are "over there".
   const rows = list.map((r) => `- ${r.code}${r.name ? ` · "${r.name}"` : ''}${r.host ? ` · on ${r.host}` : ''}${r.online === false ? ' · partner bridge offline' : ''}`)
-  return `Your other thinkpool Code sessions (call read_session with a room code to look inside one):\n${rows.join('\n')}`
+  return `Your other thinkpool Code sessions (call read_session with a room code to look inside one):\n${rows.join('\n')}${note ? `\n${note}` : ''}`
 }
 
 // ── Tier 2 cross-MACHINE peek — the pair bus ─────────────────────────────────

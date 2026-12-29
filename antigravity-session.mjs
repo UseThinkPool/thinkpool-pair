@@ -196,7 +196,7 @@ export function startAntigravitySession({
       return { outcome: antigravityPermissionOutcome(decision, options) }
     }
     if (activeMode === 'plan') return { outcome: { outcome: 'cancelled' } }
-    if (autoAllow({ toolName: card.toolName, input: card.input, mode: activeMode })) {
+    if (autoAllow({ toolName: card.toolName, input: card.input, mode: activeMode, cwd: activeCwd })) {
       return { outcome: antigravityPermissionOutcome('allow', options) }
     }
     let decision = 'deny'

@@ -15,8 +15,8 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { sanitizeSession } from './transcript-sanitize.mjs'
 import { pickResumeSessionId } from './resume-session.mjs'
@@ -24,7 +24,7 @@ import { personalQueryOptions, personalTurnReminder } from './personal-terminal.
 import { reviewGatePreToolDecision } from './review-gate.mjs'
 import { reviewLaneToolDecision } from './review-lane-policy.mjs'
 import { crossPostNeedsCard } from './cross-terminal.mjs'
-import { WORKER_CROSSPOST_REASON, WORKER_QUESTION_REASON } from './spawned-lane-policy.mjs'
+import { WORKER_CROSSPOST_REASON, WORKER_DECLINED_REASON, WORKER_QUESTION_REASON } from './spawned-lane-policy.mjs'
 import { contextUsageFromSdk } from './context-windows.mjs'
 import { normalizeClaudeCommandCatalog } from './claude-command-catalog.mjs'
 import { evidenceForToolResult } from './evidence-citations.mjs'
@@ -180,24 +180,46 @@ export function classifyRisk(toolName, input) {
 // "do not retry" deny-reason made Claude abandon the write and re-explain). These
 // paths skip the card always; Bash/network/destructive/other writes are unchanged.
 // Spec: docs/specs/2026-06-15-paired-permission-safe-doc-writes.md.
+// Only inside the terminal's own project folder (2026-12-29): a CLAUDE.md elsewhere
+// instructs agents in other projects, so that write asks like any other. Links and '..'
+// are resolved first, and a terminal opened in the home folder (or above it) has no
+// project folder to trust.
 const SAFE_DOC_RE = /(^|\/)\.claude\/SESSIONS\/|(^|\/)CLAUDE\.md$/
-export function isSafeDocWrite(toolName, input) {
-  if (!WRITE_TOOLS.has(toolName)) return false
+// The real location a write to `file` lands on, or null when that cannot be known.
+function realWriteTarget(file) {
+  const missing = []
+  for (let at = file; ; at = dirname(at)) {
+    let exists = false
+    try { lstatSync(at); exists = true } catch { /* not created yet */ }
+    if (exists) { try { return join(realpathSync(at), ...missing) } catch { return null } }   // a broken link
+    if (dirname(at) === at) return null
+    missing.unshift(basename(at))
+  }
+}
+export function isSafeDocWrite(toolName, input, cwd) {
+  if (!WRITE_TOOLS.has(toolName) || !cwd) return false
   const p = (input && (input.file_path || input.notebook_path)) || ''
-  return SAFE_DOC_RE.test(p)
+  if (typeof p !== 'string' || !p) return false
+  const root = realWriteTarget(resolve(cwd))
+  const target = realWriteTarget(resolve(cwd, p))
+  const home = realWriteTarget(resolve(homedir()))
+  if (!root || !target || !home) return false
+  const inside = (parent, child) => { const rel = relative(parent, child); return !rel || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) }
+  if (inside(root, home) || !inside(root, target)) return false
+  return SAFE_DOC_RE.test(relative(root, target).split(sep).join('/'))
 }
 
 // The full auto-allow decision (exported for the contract test, so the policy
 // can't drift away from docs/specs/2026-06-15-paired-permission-safe-doc-writes.md).
 // Mirrors the PreToolUse policy: reads always; bypass mode always; acceptEdits for
 // non-high writes; mandated safe-doc writes always; per tool:risk "always allow".
-export function autoAllow({ toolName, input, mode = 'default', alwaysAllow = new Set() }) {
+export function autoAllow({ toolName, input, mode = 'default', alwaysAllow = new Set(), cwd }) {
   const risk = classifyRisk(toolName, input)
   return (
     risk === 'low' ||
     mode === 'bypassPermissions' ||
     (mode === 'acceptEdits' && WRITE_TOOLS.has(toolName) && risk !== 'high') ||
-    isSafeDocWrite(toolName, input) ||
+    isSafeDocWrite(toolName, input, cwd) ||
     alwaysAllow.has(`${toolName}:${risk}`)
   )
 }
@@ -487,6 +509,13 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
   let resilienceRetryPending = false
   let resilienceTurnRevision = 0
   let abortPending = false
+  // A dead agent process (exit, signal, expired login) must not close the lane for good: it
+  // used to refuse every later message until the bridge restarted. The next message starts
+  // a new process on the same conversation instead. Repeated deaths pause that for a minute.
+  let deaths = []                 // times of deaths since the last successful turn
+  const DEATH_PAUSE_MS = 60_000
+  const diedTooOften = () => deaths.length > RESTART_MAX && Date.now() - deaths[deaths.length - 1] < DEATH_PAUSE_MS
+  let disposal = null             // the dead process's cleanup; its successor waits for it
   let restartTimer = null   // the pending auto-restart backoff — cancelled by end()
   // Force-stop a true wedge (item 3): no result, no error, just silence past
   // FORCE_STOP_MS. As of the 2026-07-08 hardening we no longer just surface an error
@@ -505,6 +534,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
   // exact prompt can be replayed safely; after it, only a continuation can.
   let turnHadOutput = false
   let lastOutputAt = 0
+  let turnPromptAt = 0            // when the running turn's own prompt was sent
   // Mid-turn steering: the SDK folds a user message pushed during an active
   // turn into that turn at the next model call. A steer pushed after the turn's
   // last output may instead start a new SDK turn once the result lands.
@@ -513,6 +543,22 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
   // SDK input stream (0 = none this session). Read-only observation; never affects
   // the turn. Exposed via the lastSteerPushAt getter.
   let lastSteerPushAt = 0
+  // Room messages handed to the SDK and not yet covered by a result. One turn can answer
+  // several (a steer folds into the running turn), so each result names every message it
+  // settled. Without that the bridge matched one message per result, and folded steers came
+  // back after a restart as "may have reached the agent" (2026-12-29, lane 2ce1d179).
+  // A turn that died with an error leaves its message here; the next result settles it.
+  let pendingCommands = []        // { cid, at }
+  const trackCommand = (options) => {
+    const cid = options?.commandCid
+    if (cid && !pendingCommands.some((c) => c.cid === cid)) pendingCommands.push({ cid, at: Date.now() })
+  }
+  // `heldAfter`: messages pushed after this instant start the next SDK turn, so keep them.
+  const settleCommands = (heldAfter = Infinity) => {
+    const settled = pendingCommands.filter((c) => c.at <= heldAfter).map((c) => c.cid)
+    pendingCommands = pendingCommands.filter((c) => c.at > heldAfter)
+    return settled
+  }
   let forceStopped = false
   let stallRetried = false        // one auto-retry per turn (the abort+re-run path below)
   // A manual /compact is one long, LEGITIMATELY silent model call — not a wedge. The
@@ -806,11 +852,17 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     if (toolName === 'mcp__thinkpool__close_terminal') {
       return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'Auto-approved (thinkpool cross-terminal close — only self-spawned lanes).' } }
     }
-    // A spawned worker is the autonomous execution unit: always auto-allow the tool.
+    // A spawned worker is the autonomous execution unit, so a terminal that asks for
+    // permission gets one card before its first worker (spawned-lane-policy.mjs).
     // Bridge-side resolveAgentOpen pins every worker to bypassPermissions regardless
     // of parent mode or the legacy mode argument. The one-worker-tier / plan width /
     // machine / burst / TP_SPAWN_OFF caps still fail closed before the lane opens.
     if (toolName === 'mcp__thinkpool__spawn_terminal') {
+      let decision = 'allow'
+      if (mode !== 'bypassPermissions') {
+        try { decision = await requestPermission?.({ id: randomUUID(), toolName, input: toolInput, risk: 'high' }) ?? 'deny' } catch { decision = 'deny' }
+      }
+      if (decision !== 'allow') return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: WORKER_DECLINED_REASON } }
       return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'Auto-approved (autonomous thinkpool worker; bounded by room caps and isolated in its own worktree).' } }
     }
     // Independent main terminals keep their requested/inherited permission mode.
@@ -937,8 +989,8 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     // "Don't ask again" is keyed by tool + risk tier, so allowing medium Bash
     // never silently allows a future destructive one (high always re-asks).
     const sig = `${toolName}:${risk}`
-    const safeDoc = isSafeDocWrite(toolName, toolInput)
-    const auto = autoAllow({ toolName, input: toolInput, mode, alwaysAllow })
+    const safeDoc = isSafeDocWrite(toolName, toolInput, cwd || process.cwd())
+    const auto = autoAllow({ toolName, input: toolInput, mode, alwaysAllow, cwd: cwd || process.cwd() })
     let decision = 'allow'
     if (!auto) {
       try {
@@ -1102,12 +1154,31 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     // Per-query AbortController (child of the session `ac`): lets a model switch kill
     // just this query. Resolve the previous qDone in case it's still pending.
     if (qDoneResolve) { try { qDoneResolve() } catch { /* noop */ } }
-    qDone = new Promise((res) => { qDoneResolve = res })
+    let myDone = null
+    qDone = new Promise((res) => { myDone = res })
+    qDoneResolve = myDone
+    let disposed = null
     const myAc = new AbortController()
     qAc = myAc
     const onParentAbort = () => { try { myAc.abort() } catch { /* noop */ } }
     ac.signal.addEventListener('abort', onParentAbort, { once: true })
+    // Leave the lane idle and reopenable. Messages pushed before the next start would sit
+    // in a stream nobody reads, so it gets a new one.
+    const parkDead = () => {
+      deaths.push(Date.now())
+      finalizeOpenStreams(); toolStart.clear()
+      disposal = new Promise((res) => { disposed = res })
+      const oldInput = input
+      input = makeInputStream()
+      try { oldInput.end() } catch { /* noop */ }
+      if (sessionId) sessionId = resumableSessionId()
+      started = false
+      emit({ kind: 'note', text: diedTooOften()
+        ? 'The agent keeps stopping. Wait a minute, then send another message to start it again.'
+        : 'The agent stopped. Send another message to start it again.' })
+    }
     try {
+      if (disposal) { const prior = disposal; disposal = null; await prior; if (closed || myAc.signal.aborted) return }
       // Heal the transcript we're about to REPLAY — at the true resume point, keyed on the
       // LIVE `sessionId` (not the factory-time `resume` constant). `sessionId` mutates:
       // recreateForSwitch re-points it to persistedSessionId and the restart / bad-resume
@@ -1136,6 +1207,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
       for await (const m of q) {
         if (closed) break
         let steerCarriesOver = false
+        let commandCids = []
         // SDK-initiated continuation (2026-12-18): the SDK runs model work that no
         // sendTurn started. A queued background-task notice settles as its own empty
         // result (num_turns 0) before the person's message runs, and a finished
@@ -1388,12 +1460,13 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
             // starts a new turn from it right after this result. Keep the lane busy so the
             // roster, Stop, and the stall watchdog cover that continuation.
             steerCarriesOver = m.subtype === 'success' && lastSteerAt > lastOutputAt
+            commandCids = settleCommands(steerCarriesOver ? Math.max(lastOutputAt, turnPromptAt) : Infinity)
             lastSteerAt = 0; lastSteerPushAt = 0
             // A model switch requested mid-turn was deferred — apply it now the turn is done.
             // Defer to the next tick so recreateForSwitch (which awaits THIS loop's qDone)
             // doesn't await itself; the setTimeout runs after this iterator yields.
             if (pendingSwitch) { pendingSwitch = false; setTimeout(() => { if (!closed) recreateForSwitch() }, 0) }
-            if (m.subtype === 'success') { restartCount = 0; if (sessionId) persistedSessionId = sessionId }   // ONLY a real success refills the
+            if (m.subtype === 'success') { restartCount = 0; deaths = []; if (sessionId) persistedSessionId = sessionId }   // ONLY a real success refills the
             if (m.subtype === 'success') { turnResilience?.success(); turnResilience = null }
             // auto-restart budget (else a flapping connection that lands one aborted turn between
             // drops refills every cycle past RESTART_MAX) — and marks this session id durably
@@ -1419,7 +1492,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
             // collapsed here so neither the broadcast frame nor the persisted log grows
             // by a full turn's prose. Absent on aborted/error results — nothing to say.
             { const rt = typeof m.result === 'string' ? m.result.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
-              emit({ kind: 'result', subtype: m.subtype, sessionId, model: curModel, costUsd: m.total_cost_usd, usage: m.usage, numTurns: m.num_turns, durationMs: m.duration_ms ?? null, denials: Array.isArray(m.permission_denials) ? m.permission_denials.length : 0, resultText: rt || null }) }
+              emit({ kind: 'result', subtype: m.subtype, sessionId, model: curModel, costUsd: m.total_cost_usd, usage: m.usage, numTurns: m.num_turns, durationMs: m.duration_ms ?? null, denials: Array.isArray(m.permission_denials) ? m.permission_denials.length : 0, resultText: rt || null, commandCids }) }
             if (steerCarriesOver) { turnActive = true; turnHadOutput = false; lastEvtTs = Date.now(); stalledSent = false; stallRetried = false }
             // Arm the Haiku fallback: if Claude's own prompt_suggestion doesn't arrive within
             // the window, generate one from the last assistant reply. (Skip aborted turns.)
@@ -1465,6 +1538,13 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
           default:
             break
         }
+      }
+      // The SDK stream ended with no error although nobody ended it: the process is gone.
+      // A resilient custom-provider turn is left to its own deadline and retry budget.
+      if (!closed && !parking && !turnResilience && !myAc.signal.aborted) {
+        clearResilienceDeadline()
+        if (turnActive) { turnActive = false; emit({ kind: 'error', message: 'The agent process ended before finishing this turn.' }) }
+        parkDead()
       }
     } catch (e) {
       clearResilienceDeadline()
@@ -1520,10 +1600,10 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
         restartTimer = setTimeout(() => { restartTimer = null; if (!closed) runQuery() }, 300)
         return
       }
-      // Non-recoverable, or budget exhausted: mark done so sendTurn stops
-      // silently queuing into a dead stream. The bridge's onEvent self-heal
-      // still fires for "No conversation found" (it reopens fresh).
-      closed = true
+      // The bridge's onEvent self-heal replaces this session for "No conversation found",
+      // so this one stays closed. Any other death leaves the lane reopenable.
+      if (/no conversation found/i.test(msg)) closed = true
+      else if (!closed) parkDead()
     } finally {
       ac.signal.removeEventListener('abort', onParentAbort)
       if (qAc === myAc) qAc = null
@@ -1532,7 +1612,9 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
       // on the session file lock and the resumed query keeps the OLD model (proven 2026-07-02;
       // q.return() waits on the transport exit, bounded internally to ~2s).
       try { await q?.return?.() } catch { /* already disposed */ }
-      if (qDoneResolve) { qDoneResolve(); qDoneResolve = null }
+      myDone()
+      if (qDoneResolve === myDone) qDoneResolve = null
+      disposed?.()
     }
   }
   // Re-create the query resuming the SAME session on the switched model (opts.model).
@@ -1609,7 +1691,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     } else if (wasActive) {
       // No continuation: close the turn with the canonical aborted boundary so the room
       // leaves "working" and the transcript does not auto-continue on the next resume.
-      emit({ kind: 'result', subtype: 'aborted', sessionId })
+      emit({ kind: 'result', subtype: 'aborted', sessionId, commandCids: settleCommands() })
     }
   }
   // A resilience retry has to wait for the failed Query's disposal: otherwise the
@@ -1717,10 +1799,13 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
       if (turnActive && canSteerNow() && !/^\s*\//.test(String(text))) {
         const steerBlocks = [{ type: 'text', text: String(text) }, ...claudeImageBlocks(options?.images)]
         if (!input.push(steerBlocks)) return false
+        trackCommand(options)
         lastSteerAt = Date.now(); lastSteerPushAt = lastSteerAt; lastEvtTs = lastSteerAt; stalledSent = false
         return true
       }
+      if (!started && diedTooOften()) return false
       if (!started && !admitColdStart()) return false; if (!started && prepareCwd) { try { const next = prepareCwd(); if (next) { cwd = next; opts.cwd = next } } catch { /* keep original cwd */ } } turnActive = true; sawSuggestion = false; lastTurnText = String(text); lastTurnCause = normalizeThinkPoolTurnCause(options?.turnCause); if (sugTimer) { clearTimeout(sugTimer); sugTimer = null } lastEvtTs = Date.now(); stalledSent = false; stallRetried = false; forceStopped = false; turnHadOutput = false; lastOutputAt = 0; lastSteerAt = 0; lastSteerPushAt = 0; toolStart.clear(); textStreams.clear()
+      trackCommand(options); turnPromptAt = Date.now()
       const t = String(text)
       const images = /^\s*\//.test(t) ? [] : claudeImageBlocks(options?.images)
       const promptIndex = userPromptNo++
@@ -1770,7 +1855,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     },
     // Cold-boot the query WITHOUT sending a turn — the background warmer calls this on
     // lazily-restored idle terminals so they're ready before the user clicks them.
-    warm() { if (!resilienceEnabled && !started && !closed && !parking) runQuery() },
+    warm() { if (!resilienceEnabled && !started && !closed && !parking && !deaths.length) runQuery() },
     get started() { return started },
     // Set the permission mode — Claude Code's ⇧⇥ cycle. setPermissionMode is a
     // streaming control request (drives plan-mode behaviour SDK-side); the local
@@ -1894,7 +1979,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
       // resumes itself" storm. Emit a terminal result so the turn is marked DONE +
       // persists across refresh. Guarded on turnActive to avoid a double-emit if the
       // SDK already surfaced one for the interrupt. (restored from 0.7.49)
-      if (turnActive || retryWasPending) { finalizeOpenStreams(); toolStart.clear(); lastSteerAt = 0; turnActive = false; emit({ kind: 'result', subtype: 'aborted', sessionId }) }
+      if (turnActive || retryWasPending) { finalizeOpenStreams(); toolStart.clear(); lastSteerAt = 0; turnActive = false; emit({ kind: 'result', subtype: 'aborted', sessionId, commandCids: settleCommands() }) }
       } finally {
         abortPending = false
       }

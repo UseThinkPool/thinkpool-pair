@@ -7,7 +7,7 @@ const bridge = readFileSync(new URL('./bridge.mjs', import.meta.url), 'utf8')
 const account = readFileSync(new URL('./account.mjs', import.meta.url), 'utf8')
 
 test('cross-session posts carry the source terminal name into the durable target event', () => {
-  assert.match(bridge, /pairRequest\('pair-post-req',[^\n]+fromTerminalName: termNames\[id\]/)
+  assert.match(bridge, /crossRoomRequest\('pair-post-req',[^\n]+fromTerminalName: termNames\[id\]/)
   assert.match(bridge, /receiveCrossRoomPost\(\{ fromRoom, fromHost, fromTerminalName, text, terminal \}\)/)
   assert.match(bridge, /relaySourceName: String\(fromTerminalName \|\| ''\)/)
 })
@@ -25,10 +25,10 @@ test('account supervisor distinguishes authorized rooms from live pair-bus reach
   assert.match(account, /mergePairRoomRoster\(\{ authorized, replies/)
   assert.match(account, /host bridge is offline — no recipient approval card can be raised yet/)
   assert.match(account, /if \(!authorized\.verified\) return reply\(\{ error: `Room \$\{target\}'s pair authorization could not be verified/)
-  assert.match(account, /if \(!pairChannels\.size\) return cloudReply\(target, authorized\)/)
+  assert.match(account, /if \(!pairReachable\(room\)\) return cloudReply\(target, authorized\)/)
   assert.match(account, /if \(!live\.some\([\s\S]{0,120}return cloudReply\(target, authorized\)/)
   assert.match(account, /if \(!res\) return cloudReply\(target, authorized\)/)
-  assert.match(bridge, /pairRequest\('pair-peek-req',[\s\S]{0,220}CROSSROOM_BUS\.busTimeoutMs \+ 2_000/)
+  assert.match(bridge, /crossRoomRequest\('pair-peek-req',[\s\S]{0,220}CROSSROOM_BUS\.busTimeoutMs \+ 2_000/)
 })
 
 test('standalone owner room bridges answer the private pair bus directly', () => {

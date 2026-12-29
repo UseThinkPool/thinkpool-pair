@@ -25,7 +25,7 @@ import { agentVisibilityStates, setAgentPickerVisibility } from './agent-visibil
 import { createProviderUsageReader, answerUsageRequest, readClaudeUsageLive, storeClaudeSnapshotIfNewer } from './provider-usage.mjs'
 import { hostMemoryAdmission } from './host-memory.mjs'
 import { HostCapacityAuthority } from './host-capacity.mjs'
-import { createPairBusBroker, mergePairRoomRoster, pairBusStatusFromRealtime, PAIR_BUS_STATUS } from './pair-bus.mjs'
+import { createPairBusBroker, mergePairRoomRoster, pairBusStatusFromRealtime, PAIR_BUS_STATUS, reachesLocalRoom, SHARED_ROOMS_ONLY_NOTE } from './pair-bus.mjs'
 import { readCloudSessionTranscript } from './cloud-session-transcript.mjs'
 import { clearSupervisorReady, supervisorPresenceEchoed, writeSupervisorReady } from './supervisor-ready.mjs'
 import { PAIR_CLI, pairCli } from './command-guidance.mjs'
@@ -1090,9 +1090,11 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
 
   // ── pair-bus plumbing (function declarations hoist, so order here is free) ──
   const pairBus = createPairBusBroker({ channels: pairChannels, randomId: randomUUID })
-  const resolveBus = (payload) => pairBus.resolve(payload)
-  const busRequestFirst = (event, payload, timeoutMs) => pairBus.requestFirst(event, payload, timeoutMs)
-  const busRequestCollect = (event, payload, windowMs) => pairBus.requestCollect(event, payload, windowMs)
+  // Requests go to the partner of the room that asked, never to every partner: rooms are
+  // reachable only within the same pair (list_pair_rooms), so nobody else can hold the target.
+  const localReachable = (room, target, author = 'other') => reachesLocalRoom({ author, partnerUid: roomPartner.get(room), targetPartnerUid: roomPartner.get(target) })
+  const pairReachable = (room) => pairChannels.has(roomPartner.get(room))
+  const busRequestCollect = (room, event, payload, windowMs) => pairBus.requestCollect(roomPartner.get(room), event, payload, windowMs)
   const authorizedPairRooms = async (sourceRoom) => {
     try {
       const listed = await withTimeout(sb.rpc('list_pair_rooms', { p_code: sourceRoom }), 2500, 'paired-room roster')
@@ -1155,11 +1157,11 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
     const ch = sb.channel(topic, { config: { private: true, broadcast: { self: false } } })
     const entry = { channel: ch, key, status: PAIR_BUS_STATUS.JOINING }
     ch.on('broadcast', { event: 'peer-list-req' }, ({ payload }) => onPeerListReq(partnerUid, ch, payload))
-      .on('broadcast', { event: 'peer-list-res' }, ({ payload }) => resolveBus(payload))
+      .on('broadcast', { event: 'peer-list-res' }, ({ payload }) => pairBus.resolve(partnerUid, payload))
       .on('broadcast', { event: 'peer-peek-req' }, ({ payload }) => onPeerPeekReq(partnerUid, ch, payload))
-      .on('broadcast', { event: 'peer-peek-res' }, ({ payload }) => resolveBus(payload))
+      .on('broadcast', { event: 'peer-peek-res' }, ({ payload }) => pairBus.resolve(partnerUid, payload))
       .on('broadcast', { event: 'peer-post-req' }, ({ payload }) => onPeerPostReq(partnerUid, ch, payload))
-      .on('broadcast', { event: 'peer-post-res' }, ({ payload }) => resolveBus(payload))
+      .on('broadcast', { event: 'peer-post-res' }, ({ payload }) => pairBus.resolve(partnerUid, payload))
       .subscribe((status) => {
         entry.status = pairBusStatusFromRealtime(status)
         if (status === 'SUBSCRIBED') process.stderr.write(`\n  ◆ pair bus subscribed — cross-machine Ensemble reach with your partner.\n`)
@@ -1169,8 +1171,8 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
   }
   // Forward a local child's cross-room request to the bus (Tier 2 peek / Tier 3 post)
   // when the target room is NOT served on this machine. Used inside the child handler.
-  const busPeek = (targetRoom, terminal, lines) => busRequestFirst('peer-peek-req', { targetRoom, terminal, lines }, CROSSROOM_BUS.busTimeoutMs)
-  const busPost = (targetRoom, terminal, text, fromRoom, fromTerminalName) => busRequestFirst('peer-post-req', { targetRoom, terminal, text, fromRoom, fromHost: machine, fromTerminalName }, 180_000)
+  const busPeek = (fromRoom, targetRoom, terminal, lines) => pairBus.requestFirst(roomPartner.get(fromRoom), 'peer-peek-req', { targetRoom, terminal, lines }, CROSSROOM_BUS.busTimeoutMs)
+  const busPost = (targetRoom, terminal, text, fromRoom, fromTerminalName) => pairBus.requestFirst(roomPartner.get(fromRoom), 'peer-post-req', { targetRoom, terminal, text, fromRoom, fromHost: machine, fromTerminalName }, 180_000)
 
   // Re-entrancy guard: bind-room fires tick() AND a 15s interval fires tick(); tick
   // awaits a code_sessions query before children.set(), so two overlapping runs can
@@ -1381,17 +1383,18 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
         else if (m.t === 'pair-list-req') {
           ;(async () => {
             if (process.env.TP_CROSSROOM_OFF === '1') { try { child.send({ t: 'pair-list-res', reqId: m.reqId, rooms: [], error: 'Cross-session reach is turned off on this bridge.' }) } catch { /* child gone */ } return }
-            const local = [...children.keys()].filter((r) => r !== room).map((r) => ({ code: r, name: roomNames.get(r) || null }))
+            const others = [...children.keys()].filter((r) => r !== room)
+            const local = others.filter((r) => localReachable(room, r, m.author)).map((r) => ({ code: r, name: roomNames.get(r) || null }))
             let authorized = []; let replies = []
             if (process.env.TP_PAIRBUS_OFF !== '1') {
               const result = await Promise.all([
                 authorizedPairRooms(room),
-                pairChannels.size ? busRequestCollect('peer-list-req', {}, 1200) : Promise.resolve([]),
+                pairReachable(room) ? busRequestCollect(room, 'peer-list-req', {}, 1200) : Promise.resolve([]),
               ])
               authorized = result[0].rooms; replies = result[1]
             }
             const remote = mergePairRoomRoster({ authorized, replies, myUid: session.user.id, localCodes: children.keys() })
-            try { child.send({ t: 'pair-list-res', reqId: m.reqId, rooms: [...local, ...remote] }) } catch { /* child gone */ }
+            try { child.send({ t: 'pair-list-res', reqId: m.reqId, rooms: [...local, ...remote], ...(local.length < others.length ? { note: SHARED_ROOMS_ONLY_NOTE } : {}) }) } catch { /* child gone */ }
           })()
         }
         else if (m.t === 'pair-peek-req') {
@@ -1415,6 +1418,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
             const target = String(m.targetRoom || '').toUpperCase().trim()
             if (!target || target === room) return reply({ error: `${target || 'That'} is not another of your active sessions.` })
             const tc = children.get(target)
+            if (tc && !localReachable(room, target, m.author)) return reply({ error: SHARED_ROOMS_ONLY_NOTE })
             if (tc) {   // LOCAL target — forward to that child; route its reply home
               const reqId = randomUUID()
               pairPending.set(reqId, { reply: (mm) => reply({ text: mm.text, error: mm.error }), askerRoom: room })
@@ -1426,12 +1430,12 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
             if (process.env.TP_PAIRBUS_OFF === '1') return reply({ error: 'Cross-session reach is turned off on this bridge.' })
             const [authorized, live] = await Promise.all([
               authorizedPairRooms(room),
-              pairChannels.size ? busRequestCollect('peer-list-req', {}, 800) : Promise.resolve([]),
+              pairReachable(room) ? busRequestCollect(room, 'peer-list-req', {}, 800) : Promise.resolve([]),
             ])
             if (authorized.verified && !authorized.rooms.some((r) => r?.code === target && r?.owner_id !== session.user.id)) return reply({ error: `Room ${target} is not shared with this pair.` })
-            if (!pairChannels.size) return cloudReply(target, authorized)
+            if (!pairReachable(room)) return cloudReply(target, authorized)
             if (!live.some((p) => p?.rooms?.some((r) => r?.code === target))) return cloudReply(target, authorized)
-            const res = await busPeek(target, m.terminal, m.lines)
+            const res = await busPeek(room, target, m.terminal, m.lines)
             if (!res) return cloudReply(target, authorized)
             reply({ text: res.text, error: res.error })
           })()
@@ -1443,6 +1447,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
             const target = String(m.targetRoom || '').toUpperCase().trim()
             if (!target || target === room) return reply({ error: `${target || 'That'} is not another of your sessions.` })
             const tc = children.get(target)
+            if (tc && !localReachable(room, target, m.author)) return reply({ error: SHARED_ROOMS_ONLY_NOTE })
             if (tc) {   // LOCAL target — the target child raises its own receipt card
               const reqId = randomUUID()
               pairPending.set(reqId, { reply: (mm) => reply({ ok: mm.ok, ref: mm.ref, error: mm.error }), askerRoom: room })
@@ -1455,10 +1460,10 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
             // legitimately list an offline paired room; reachability comes from the bus.
             const [authorized, live] = await Promise.all([
               authorizedPairRooms(room),
-              pairChannels.size ? busRequestCollect('peer-list-req', {}, 1200) : Promise.resolve([]),
+              pairReachable(room) ? busRequestCollect(room, 'peer-list-req', {}, 1200) : Promise.resolve([]),
             ])
             if (authorized.verified && !authorized.rooms.some((r) => r?.code === target && r?.owner_id !== session.user.id)) return reply({ error: `Room ${target} is not shared with this pair.` })
-            if (!pairChannels.size) return reply({ error: authorized.verified ? `Room ${target} is paired with you, but its host bridge is offline.` : `Room ${target} is not on this machine, and no pair bus is open to reach it.` })
+            if (!pairReachable(room)) return reply({ error: authorized.verified ? `Room ${target} is paired with you, but its host bridge is offline.` : `Room ${target} is not on this machine, and no pair bus is open to reach it.` })
             if (!live.some((p) => p?.rooms?.some((r) => r?.code === target))) return reply({ error: `Room ${target} is paired with you, but its host bridge is offline — no recipient approval card can be raised yet.` })
             const res = await busPost(target, m.terminal, m.text, room, m.fromTerminalName)
             if (!res) return reply({ error: `Room ${target} did not respond to the hand-off in time.` })

@@ -53,6 +53,9 @@ export function codexAppServerGate({ env = process.env, execFile = execFileSync 
   }
 }
 
+// Some room tools wait for a person to answer a card. Codex's own limit is about a minute.
+export const CODEX_ROOM_TOOL_TIMEOUT_SEC = 3600
+
 export function buildCodexAppServerArgs({ providerConfig, mcpUrl, writableDirs = [], serviceTier } = {}) {
   const args = [...codexCatastrophicHookCliArgs(), 'app-server', '--stdio']
   if (providerConfig) args.push('-c', providerConfig)
@@ -67,6 +70,7 @@ export function buildCodexAppServerArgs({ providerConfig, mcpUrl, writableDirs =
     // private loopback MCP handshake is unavailable. Existing MCP approval
     // policy still owns the room permission card for each call.
     args.push('-c', 'mcp_servers.thinkpool.required=true')
+    args.push('-c', `mcp_servers.thinkpool.tool_timeout_sec=${CODEX_ROOM_TOOL_TIMEOUT_SEC}`)
   }
   if (writableDirs.length) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(writableDirs)}`)
   return args

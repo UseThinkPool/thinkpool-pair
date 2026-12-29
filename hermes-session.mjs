@@ -184,7 +184,7 @@ export function startHermesSession({
       return { outcome: permissionOutcome(decision, params.options) }
     }
     if (activeMode === 'plan') return { outcome: { outcome: 'cancelled' } }
-    if (autoAllow({ toolName: card.toolName, input: card.input, mode: activeMode })) {
+    if (autoAllow({ toolName: card.toolName, input: card.input, mode: activeMode, cwd: activeCwd })) {
       return { outcome: permissionOutcome('allow', params.options) }
     }
     let decision = 'deny'

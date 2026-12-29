@@ -19,49 +19,52 @@ export const pairBusStatusFromRealtime = (status) => {
   return PAIR_BUS_STATUS.JOINING
 }
 
-export const subscribedPairChannels = (channels) =>
-  [...(channels?.values?.() || [])].filter((entry) =>
-    entry?.status === PAIR_BUS_STATUS.SUBSCRIBED && entry?.channel?.send)
-
-export async function sendPairBroadcast (channels, event, payload) {
-  const results = await Promise.all(subscribedPairChannels(channels).map(async ({ channel }) => {
-    try { return (await channel.send({ type: 'broadcast', event, payload })) === 'ok' }
-    catch { return false }
-  }))
-  return results.filter(Boolean).length
+// Send on ONE partner's channel. An account has a channel per partner, and what one
+// partner is sent (a message, or which room is being read) is not for the others.
+export async function sendPairBroadcast (channels, partnerUid, event, payload) {
+  const entry = partnerUid ? channels?.get?.(partnerUid) : null
+  if (entry?.status !== PAIR_BUS_STATUS.SUBSCRIBED || !entry.channel?.send) return false
+  try { return (await entry.channel.send({ type: 'broadcast', event, payload })) === 'ok' }
+  catch { return false }
 }
 
+// A pair can have several bridges on its channel (a second computer). One that does not
+// serve the room says so at once, while the one that does may be waiting for a person.
+const NOT_SERVED_RE = /is not a room this device shares with you/
+
 export function createPairBusBroker ({ channels, randomId, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  if (!channels?.values || typeof randomId !== 'function') throw new TypeError('channels and randomId are required')
+  if (!channels?.get || typeof randomId !== 'function') throw new TypeError('channels and randomId are required')
   const waiters = new Map()
 
-  const resolve = (payload) => {
+  const resolve = (partnerUid, payload) => {
     if (!payload?.nonce) return false
     const waiter = waiters.get(payload.nonce)
-    if (!waiter) return false
+    if (!waiter || waiter.partnerUid !== partnerUid) return false
     if (waiter.mode === 'collect') { waiter.acc.push(payload); return true }
+    // Keep waiting for the right one; report this only if nobody else answers in time.
+    if (NOT_SERVED_RE.test(payload.error || '')) { waiter.notServed = payload; return true }
     clearTimer(waiter.timer); waiters.delete(payload.nonce); waiter.finish(payload)
     return true
   }
 
-  const requestFirst = (event, payload = {}, timeoutMs) => new Promise((finish) => {
+  const requestFirst = (partnerUid, event, payload = {}, timeoutMs) => new Promise((finish) => {
     const nonce = randomId()
-    const timer = setTimer(() => { waiters.delete(nonce); finish(null) }, timeoutMs)
+    const timer = setTimer(() => { const last = waiters.get(nonce)?.notServed; waiters.delete(nonce); finish(last || null) }, timeoutMs)
     timer?.unref?.()
-    waiters.set(nonce, { mode: 'first', finish, timer })
-    void sendPairBroadcast(channels, event, { ...payload, nonce }).then((sent) => {
+    waiters.set(nonce, { mode: 'first', partnerUid, finish, timer })
+    void sendPairBroadcast(channels, partnerUid, event, { ...payload, nonce }).then((sent) => {
       if (sent || !waiters.has(nonce)) return
       clearTimer(timer); waiters.delete(nonce); finish(null)
     })
   })
 
-  const requestCollect = (event, payload = {}, windowMs) => new Promise((finish) => {
+  const requestCollect = (partnerUid, event, payload = {}, windowMs) => new Promise((finish) => {
     const nonce = randomId()
     const acc = []
     const timer = setTimer(() => { waiters.delete(nonce); finish(acc) }, windowMs)
     timer?.unref?.()
-    waiters.set(nonce, { mode: 'collect', acc, finish, timer })
-    void sendPairBroadcast(channels, event, { ...payload, nonce }).then((sent) => {
+    waiters.set(nonce, { mode: 'collect', partnerUid, acc, finish, timer })
+    void sendPairBroadcast(channels, partnerUid, event, { ...payload, nonce }).then((sent) => {
       if (sent || !waiters.has(nonce)) return
       clearTimer(timer); waiters.delete(nonce); finish(acc)
     })
@@ -96,3 +99,13 @@ export function mergePairRoomRoster ({ authorized = [], replies = [], myUid, loc
   }
   return [...rooms.values()]
 }
+
+// May this message reach another room on the SAME computer? The owner's own messages reach
+// all of the owner's rooms. In a shared room, anything else reaches only rooms shared with
+// the same partner. `author` is 'owner' only when the saved message proves it, 'other' for
+// a message someone else sent, and 'none' for turns no person wrote (a worker, a restart).
+export function reachesLocalRoom ({ author, partnerUid, targetPartnerUid } = {}) {
+  if (author === 'owner' || (author === 'none' && !partnerUid)) return true
+  return !!partnerUid && partnerUid === targetPartnerUid
+}
+export const SHARED_ROOMS_ONLY_NOTE = 'Only rooms shared with the same partner can be reached from this message, because it was not confirmed as written by the room owner. The owner can ask for their other rooms.'

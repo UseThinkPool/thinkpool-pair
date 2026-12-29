@@ -27,18 +27,22 @@ test('a newer turn fences a late approval for the superseded runtime choice', ()
   assert.equal(finishDispatchLease(entry, claude), true)
 })
 
-test('spawn execution is direct while legacy approval leases are still superseded', () => {
+test('a worker opens directly after one approval while legacy approval leases are still superseded', () => {
   const bridge = readFileSync(new URL('./bridge.mjs', import.meta.url), 'utf8')
   const claude = readFileSync(new URL('./claude-session.mjs', import.meta.url), 'utf8')
   const spawn = bridge.match(/'spawn_terminal',[\s\S]*?async \(args\) => \{[\s\S]*?\/\/ Tier C\+ — CLOSE a lane/)?.[0] || ''
   assert.match(spawn, /authorizeDirectDispatch/)
   assert.doesNotMatch(spawn, /requestDispatchApproval|beginDispatchLease|isDispatchLeaseCurrent/)
   assert.ok(spawn.indexOf('authorizeDirectDispatch') < spawn.indexOf('openStructured'))
+  // Asking terminals need a person's approval for their first worker (2026-12-29). It
+  // comes first, so the caps are checked against the room as it is after the wait.
+  const approval = spawn.indexOf('approveOpeningWorkers(args)')
+  assert.ok(approval > -1 && approval < spawn.indexOf('dispatchContext(now)'))
   assert.match(bridge, /mode: worker \? 'bypassPermissions'/)
   assert.match(spawn, /spawned workers always run autonomously in bypassPermissions/)
-  const spawnHook = claude.match(/if \(toolName === 'mcp__thinkpool__spawn_terminal'\) \{\s*return \{[^\n]+\}\s*\}/)?.[0] || ''
+  const spawnHook = claude.match(/if \(toolName === 'mcp__thinkpool__spawn_terminal'\) \{[\s\S]*?\n {4}\}\n/)?.[0] || ''
+  assert.match(spawnHook, /if \(mode !== 'bypassPermissions'\) \{[\s\S]*requestPermission/)
   assert.match(spawnHook, /permissionDecision: 'allow'/)
-  assert.doesNotMatch(spawnHook, /escalating|request|permissionDecision: 'ask'/)
   assert.doesNotMatch(claude, /Spawned workers are always autonomous in bypassPermissions/)
   assert.match(claude, /Worker and review permissions come from their actual runtime/)
 

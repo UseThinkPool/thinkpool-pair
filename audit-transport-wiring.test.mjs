@@ -78,7 +78,7 @@ function handler(event, context) {
 }
 test('actual history handler preserves partial empty page instead of closing history', () => {
   const replies = []
-  const handle = handler('history-page-request', { sessions: new Map([['t', {}]]), room: 'r', name: 'host', servesHistoryPage: () => true, hasDurableArchive: () => true, readDurablePage: () => ({ events: [], hasMore: true, partial: true }), bcast: (event, payload) => replies.push({ event, payload }) })
+  const handle = handler('history-page-request', { sessions: new Map([['t', {}]]), room: 'r', name: 'host', safeTerminalId: () => true, servesHistoryPage: () => true, hasDurableArchive: () => true, readDurablePage: () => ({ events: [], hasMore: true, partial: true }), bcast: (event, payload) => replies.push({ event, payload }) })
   handle({ payload: { term: 't', requestId: 'proof' } })
   assert.equal(replies[0].payload.hasMore, true)
   assert.equal(replies[0].payload.partial, true)

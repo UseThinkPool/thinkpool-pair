@@ -98,6 +98,29 @@ function supersededRecovery(record, journal) {
   return journal.some(r => r !== record && r.state === 'completed' && Number(r.createdAt) > noticeAt)
 }
 
+// Bridges up to 0.7.516 matched one message per Claude result, so messages steered into a
+// running turn were saved as unfinished although the agent had answered them. Settle those
+// from the lane's own log at restore: output and then a turn end followed the message, and
+// nothing has run since. A message with no output after it keeps its warning. Claude only:
+// other runtimes can hold a queued message across another turn's result.
+const OUTPUT = new Set(['assistant', 'tool_result'])
+export function settleAnsweredCommands(records, log, runtime = 'claude') {
+  if (runtime !== 'claude' || !Array.isArray(records) || !Array.isArray(log)) return 0
+  const end = log.findLastIndex(e => e?.kind === 'result')
+  if (end < 0 || log.slice(end + 1).some(e => e?.kind === 'you' || OUTPUT.has(e?.kind))) return 0
+  let settled = 0
+  for (const record of records) {
+    if (!['dispatching', 'dispatched', 'recovery_required'].includes(record?.state)) continue
+    let from = log.findIndex(e => e?.kind === 'you' && e.cid === record.cid)
+    if (from < 0) from = log.findIndex(e => Number(e?.ts) >= Number(record.createdAt))
+    if (from < 0 || from > end) continue
+    if (log[end].subtype !== 'aborted' && !log.slice(from, end).some(e => OUTPUT.has(e?.kind))) continue
+    record.state = 'completed'; record.resolution = 'answered'; record.updatedAt = Date.now()
+    settled++
+  }
+  return settled
+}
+
 /** True when a restored journal still holds a command that needs explicit recovery. */
 export function hasPendingCommandRecovery(records) {
   const journal = Array.isArray(records) ? records : []

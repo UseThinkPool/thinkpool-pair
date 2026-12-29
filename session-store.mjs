@@ -35,6 +35,14 @@ const dir = (room) => {
   return target
 }
 const archiveDir = (room) => path.join(dir(room), '.archive')
+// A terminal id is also a filename here, and room members choose it (term-open) or ask
+// for it (history-page-request). An id like '../OTHERROOM/<id>' stays inside ROOT, so
+// the check in dir() cannot catch it: refuse anything that is not a plain name.
+export const safeTerminalId = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,159}$/.test(value)
+const terminalFile = (room, id, suffix) => {
+  if (!safeTerminalId(id)) throw new Error(`refused: invalid terminal id: ${JSON.stringify(String(id).slice(0, 80))}`)
+  return path.join(dir(room), `${id}${suffix}`)
+}
 // Only resume the live SDK context for recent sessions — an expired session id
 // fails ("No conversation found"); past this window we restore transcript only.
 const RESUME_MAX_AGE_MS = 12 * 60 * 60 * 1000
@@ -163,8 +171,8 @@ function prune(room) {
 // still capped at STRUCTURED_LOG_MAX for fast restart, this is the full archive). ──
 // One JSONL per terminal: every transcript event appended once, O(1), never rewritten.
 // Powers "load earlier history" paging without holding the whole log in memory.
-const eventsLog = (room, id) => path.join(dir(room), `${id}.events.jsonl`)
-const eventsIndex = (room, id) => path.join(dir(room), `${id}.events.index.json`)
+const eventsLog = (room, id) => terminalFile(room, id, '.events.jsonl')
+const eventsIndex = (room, id) => terminalFile(room, id, '.events.index.json')
 const PAGE_READ_CHUNK = 64 * 1024
 const PAGE_READ_LIMIT = 1024 * 1024
 const PAGE_EVENT_LIMIT = 5_000
@@ -553,7 +561,7 @@ export async function searchDurableSessionEventsAsync(room, terminals, query, op
   try {
     for (const input of terminals || []) {
       const term = String(input?.term || '')
-      if (!term || state.partial) continue
+      if (!safeTerminalId(term) || state.partial) continue
       const terminal = { term, termName: input.termName || 'terminal' }
       const file = eventsLog(room, term)
       let stat
@@ -625,8 +633,9 @@ export function searchDurableSessionEvents() {
 
 const timers = new Map()
 function write(room, id, data) {
-  const file = path.join(dir(room), `${id}.json`)
+  let file = null
   try {
+    file = terminalFile(room, id, '.json')
     ensureDir(room)
     const log = Array.isArray(data?.log) ? boundStructuredLog(data.log) : data?.log
     atomicCommit(file, JSON.stringify({ ...data, ...(log ? { log } : {}), id, savedAt: Date.now() }))
@@ -649,8 +658,8 @@ export function flushSession(room, id, data) { clearTimeout(timers.get(id)); ret
 // <id>.json (they use the .pty-id dotfile), so this no-ops harmlessly for them.
 export function deleteSession(room, id) {
   clearTimeout(timers.get(id)); timers.delete(id)
-  const p = path.join(dir(room), `${id}.json`)
-  try { return !fs.existsSync(p) || archive(room, p) }
+  let p = null
+  try { p = terminalFile(room, id, '.json'); return !fs.existsSync(p) || archive(room, p) }
   catch (error) { persistenceError('archive closed session snapshot', p, error); return false }
 }
 
@@ -659,7 +668,6 @@ export function deleteSession(room, id) {
 // is retrying; keeping the intent here lets a restart complete that write without
 // loadAll() resurrecting the deliberately closed terminal.
 const scheduledOutcomesFile = (room) => path.join(dir(room), '.scheduled-outcomes')
-const safeTerminalId = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,159}$/.test(value)
 const safeRunId = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,159}$/.test(value)
 const readScheduledOutcomeMap = (room) => {
   try {
