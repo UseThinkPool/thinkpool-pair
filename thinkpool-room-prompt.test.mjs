@@ -110,7 +110,7 @@ test('every runtime reads current terminal image attachments directly', () => {
 
 test('shared thinkpool contract routes every room capability and honors explicit steering', () => {
   assert.match(THINKPOOL_PROMPT_BUNDLE.hash, /^[a-f0-9]{64}$/)
-  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 57)
+  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 58)
   assert.deepEqual(THINKPOOL_ROUTED_TOOLS, [
     'read_terminal', 'list_sessions', 'read_session', 'search_past_work', 'list_briefs', 'search_briefs', 'read_brief',
     'read_profile', 'update_profile', 'propose_profile', 'read_mcp_flight_recorder', 'project_intelligence', 'post_to_terminal', 'post_to_session', 'propose_skill',
@@ -136,6 +136,7 @@ test('shared thinkpool contract routes every room capability and honors explicit
   assert.match(THINKPOOL_AGENT_CONTRACT, /Honor explicit steering such as single-lane, do not contact another room/)
   assert.doesNotMatch(THINKPOOL_AGENT_CONTRACT, /multi-source web|metered research lane|call research/i)
   assert.match(THINKPOOL_AGENT_CONTRACT, /Metered and side-effecting capabilities still obey/)
+  assert.match(THINKPOOL_AGENT_CONTRACT, /Automations are off unless list_automations is exposed to you/)
   assert.match(THINKPOOL_AGENT_CONTRACT, /scheduled execution stays in the private background runtime and must not be opened or presented as a visible room terminal/)
   assert.match(THINKPOOL_AGENT_CONTRACT, /guided-setup: For unavoidable human setup, give one action and its success signal, show at most five remaining phases, and verify before continuing\./)
   assert.match(THINKPOOL_AGENT_CONTRACT, /prefix an option description with the exact marker \[recommended\] only when you truly recommend it/)

@@ -169,7 +169,7 @@ export const laneStatusOf = (entry = {}, now = Date.now(), limits = LANE_STATUS)
   let statusFlag = null, statusReason = null
   if (pendingCount > 0) {
     statusFlag = 'BLOCKED'; statusReason = 'waiting for input'
-  } else if (entry?.stalled || (busy && !entry?.compacting && lastActionAgeMs != null && lastActionAgeMs >= limits.stuckAfterMs)) {
+  } else if (entry?.stalled || (busy && !entry?.compacting && !entry?.compactingAt && lastActionAgeMs != null && lastActionAgeMs >= limits.stuckAfterMs)) {
     statusFlag = 'STUCK'; statusReason = 'no events while busy'
   } else if (failures >= limits.repeatedFailureCount) {
     statusFlag = 'BLOCKED'; statusReason = 'repeated errors'

@@ -149,6 +149,7 @@ import { formatPastWorkSearch } from './past-work-search.mjs'
 import { formatJevSearchStatus, searchPastWorkWithJev } from './jev-search.mjs'
 import { reviewGateDecision } from './review-gate.mjs'
 import { inspectCatastrophicTool } from './catastrophic-command-guard.mjs'
+import { stopsBridgeOnTermExit, UPDATE_RESTART_EXIT_CODE } from './exit-policy.mjs'
 import { approveWorkers, isWorkerOpenTool, spawnedLaneDecision, WORKER_DECLINED_REASON } from './spawned-lane-policy.mjs'
 import { IMMUTABLE_REVIEW_READ_TOOL_EXTRAS, UNSANDBOXED_REVIEW_CHECK_TOOL_EXTRAS, readReviewFile, runReviewCheck } from './review-check.mjs'
 import { boundStructuredLog, STRUCTURED_LOG_BYTE_CAP } from './event-bounds.mjs'
@@ -2066,7 +2067,7 @@ const announce = () => {
       // laneStatusOf: authoritative busy/idle + last-action timestamp/age +
       // STUCK/BLOCKED alert. The bridge owns the turn and permission state, so
       // every roster consumer reads one status instead of reconstructing it.
-      ...[...roomVisibleSessions().entries()].map(([id, s]) => ({ id, cmd: s.cmd, kind: 'structured', runtime: s.runtime || 'claude', alive: true, closeToken: s.closeToken, ...laneStatusOf(s), turnRev: Number(s._turnRev) || 0, ...(laneBusyOf(s) && s._turnStart ? { turnStartedAt: s._turnStart } : {}), ...(!laneBusyOf(s) && Number(s._settledTurnRev) > 0 && Number(s._settledTurnRev) === Number(s._turnRev) ? { settledTurnRev: Number(s._settledTurnRev), turnSettledAt: Number(s._turnSettledAt) || undefined } : {}), hasTranscript: s.log.length > 0, commands: s.commands, mode: s.mode || undefined, effort: s.effort || undefined, name: termNames[id] || undefined, model: s.model || undefined, capabilities: { ...structuredRuntimeMetadata(s.runtime || 'claude'), modes: structuredModesForLane(s.runtime || 'claude', s), efforts: reasoningEffortsForLane(s.runtime || 'claude', s) }, ...(s.runtime === 'codex' ? { approvalPolicy: codexConfigForMode(s.mode).approvalPolicy, models: s.models || [], serviceTier: s.serviceTier || undefined, canSteer: s.session?.canSteer ?? false } : s.runtime === 'hermes' || s.runtime === 'antigravity' ? { models: s.models || [], canSteer: s.session?.canSteer ?? false } : s.runtime === 'claude' ? { serviceTier: s.serviceTier || undefined, canSteer: s.session?.canSteer ?? false, supportsFastMode: s.session?.supportsFastMode === true } : {}), ...(s.archiveOldestSeq != null ? { oldestSeq: s.archiveOldestSeq } : {}), ...(s.spawnedBy ? { spawned: true, spawnedBy: s.spawnedBy } : {}), ...(s.sideParent ? { sideParent: s.sideParent, sideTask: s.sideTask || undefined, sideHandback: !!s.sideHandback } : {}), ...(s.branchLineage ? { branchParent: s.branchLineage.parentTerminalId, branchResultCid: s.branchLineage.resultCid, branchSourceSha: s.branchLineage.sourceSha } : {}), ...(s.flowSessionId ? { flowId: s.flowSessionId, flowRole: s.flowTaskKey ? 'lane' : 'conductor' } : {}),
+      ...[...roomVisibleSessions().entries()].map(([id, s]) => ({ id, cmd: s.cmd, kind: 'structured', runtime: s.runtime || 'claude', alive: true, closeToken: s.closeToken, ...laneStatusOf(s), turnRev: Number(s._turnRev) || 0, ...(laneBusyOf(s) && s._turnStart ? { turnStartedAt: s._turnStart } : {}), ...(s.compactingAt ? { compactingAt: s.compactingAt } : {}), ...(!laneBusyOf(s) && Number(s._settledTurnRev) > 0 && Number(s._settledTurnRev) === Number(s._turnRev) ? { settledTurnRev: Number(s._settledTurnRev), turnSettledAt: Number(s._turnSettledAt) || undefined } : {}), hasTranscript: s.log.length > 0, commands: s.commands, mode: s.mode || undefined, effort: s.effort || undefined, name: termNames[id] || undefined, model: s.model || undefined, capabilities: { ...structuredRuntimeMetadata(s.runtime || 'claude'), modes: structuredModesForLane(s.runtime || 'claude', s), efforts: reasoningEffortsForLane(s.runtime || 'claude', s) }, ...(s.runtime === 'codex' ? { approvalPolicy: codexConfigForMode(s.mode).approvalPolicy, models: s.models || [], serviceTier: s.serviceTier || undefined, canSteer: s.session?.canSteer ?? false } : s.runtime === 'hermes' || s.runtime === 'antigravity' ? { models: s.models || [], canSteer: s.session?.canSteer ?? false } : s.runtime === 'claude' ? { serviceTier: s.serviceTier || undefined, canSteer: s.session?.canSteer ?? false, supportsFastMode: s.session?.supportsFastMode === true } : {}), ...(s.archiveOldestSeq != null ? { oldestSeq: s.archiveOldestSeq } : {}), ...(s.spawnedBy ? { spawned: true, spawnedBy: s.spawnedBy } : {}), ...(s.sideParent ? { sideParent: s.sideParent, sideTask: s.sideTask || undefined, sideHandback: !!s.sideHandback } : {}), ...(s.branchLineage ? { branchParent: s.branchLineage.parentTerminalId, branchResultCid: s.branchLineage.resultCid, branchSourceSha: s.branchLineage.sourceSha } : {}), ...(s.flowSessionId ? { flowId: s.flowSessionId, flowRole: s.flowTaskKey ? 'lane' : 'conductor' } : {}),
         // provider: the registered LLM-provider this lane runs on, NAME-ONLY {id,name}
         // (NEVER the key or baseUrl). Additive; older clients ignore it. Omitted for the
         // built-in/default Claude path (no badge). Makes the lane's provider badge +
@@ -3213,8 +3214,8 @@ function openTerm({ id, cmd, args = [], attached = false, cols, rows }) {
     if (shuttingDown) return
     bcast('term-exit', { id })
     announce()
-    if (terms.size === 0 && !headless) shutdown()
-    else process.stderr.write(`\n  ◇ terminal "${cmd}" ended — still relaying ${terms.size} terminal(s). Ctrl-C to stop.\n`)
+    if (stopsBridgeOnTermExit({ attached, headless, terminals: terms.size, agents: sessions.size })) shutdown()
+    else process.stderr.write(`\n  ◇ terminal "${cmd}" ended — still relaying ${terms.size + sessions.size} terminal(s). Ctrl-C to stop.\n`)
   })
   announce()
   return entry
@@ -3370,10 +3371,14 @@ async function runCodexCompaction(entry, request = {}) {
     return
   }
   const preTokens = entry.lastUsage?.ctx?.used || null
-  bcast('code-event', { term: entry.id, evt: { kind: 'compact', status: 'start', ts: Date.now() } })
+  entry.compactingAt = Date.now()
+  bcast('code-event', { term: entry.id, evt: { kind: 'compact', status: 'start', ts: entry.compactingAt } })
   let nativeCompacted = false
   try {
-    nativeCompacted = await entry.session.compactContext?.()
+    const native = entry.session.compactContext?.()
+    syncStructuredTurn(entry)
+    announce()
+    nativeCompacted = await native
   } catch {
     // compactContext classifies delivery certainty. A truly unexpected throw
     // remains non-replayable here; resetting after an unknown native request can
@@ -3383,7 +3388,9 @@ async function runCodexCompaction(entry, request = {}) {
     // Native compaction emits usage while compactActive=true, so onEvent
     // legitimately announces a busy edge. It has no ordinary result event;
     // close that borrowed edge after compactContext clears compactActive.
-    if (!entry.session.turnActive && settleLaneControl(entry)) announce()
+    entry.compactingAt = null
+    if (!entry.session.turnActive) settleLaneControl(entry)
+    announce()
   }
   if (nativeCompacted === true) {
     armCompactionCheckpoint(entry)
@@ -4139,7 +4146,8 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       }
       return entry.profileTurnCounts
     }
-    const automationToolsAvailable = !entry.flowRole && entry.sliceType !== 'review' && !isScheduledBackgroundRuntime(entry)
+    // Without the scheduler a saved schedule would never run, so the tools stay hidden too.
+    const automationToolsAvailable = scheduledRunsEnabled() && !entry.flowRole && entry.sliceType !== 'review' && !isScheduledBackgroundRuntime(entry)
     const automationClient = () => createBridgeAutomationsClient({
       supabaseUrl: SUPABASE_URL,
       anonKey: SUPABASE_ANON,
@@ -4887,7 +4895,12 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
             // reads this exact parent HEAD through read_review_file and runs
             // checks only through its archived `parent` target.
             try { manualReviewSnapshots = [immutableReviewSnapshot(entry.cwd || process.cwd())] }
-            catch (error) { return okText(`Review lane was not opened: could not pin the spawning parent’s HEAD (${error?.message || error}).`) }
+            catch (error) {
+              // The lane never opens, so give back its machine slot and its name.
+              releaseHostLane(newId)
+              if (args?.name) { delete termNames[newId]; saveNames(room, termNames) }
+              return okText(`Review lane was not opened: could not pin the spawning parent’s HEAD (${error?.message || error}).`)
+            }
           }
           // Stamp ownership/depth BEFORE the runtime starts so its first system
           // preamble is truthful. Mutating ne.spawnedBy after openStructured was
@@ -5202,7 +5215,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     requiredMcpTools: runtime === 'hermes'
       ? hermesRequiredMcpTools(hermesRoleFor({ flowRole: entry.flowRole, sliceType: entry.sliceType }), {
           canSpawnWorkers,
-          canManageAutomations: !isScheduledBackgroundRuntime(entry),
+          canManageAutomations: scheduledRunsEnabled() && !isScheduledBackgroundRuntime(entry),
           canUsePersonalProfile: personalProfileToolsAvailable(entry),
           canProposeProfile: advertiseProfileOffers,
         })
@@ -5525,8 +5538,10 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           // compaction milestone.
           evt.by = entry.compactBy || null
           entry.compacting = false
+          entry.compactingAt = null
           entry.compactBy = null
           bcast('code-event', { term: id, evt: { kind: 'compact', status: 'done', ts: Date.now() } })
+          announce()
         } else if (evt.trigger === 'auto') {
           bcast('code-event', { term: id, evt: { kind: 'compact', status: 'start', ts: Date.now() } })
           setTimeout(() => { bcast('code-event', { term: id, evt: { kind: 'compact', status: 'done', ts: Date.now() } }) }, 2500)
@@ -5555,6 +5570,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       if ((evt.kind === 'result' || evt.kind === 'error') && entry.compacting) {
         const by = entry.compactBy || null
         entry.compacting = false
+        entry.compactingAt = null
         entry.compactBy = null
         // Clear the ephemeral "Compacting…" indicator. On the SUCCESS path the persistent
         // record is the CompactionCard (kind:'compaction', attributed) — no redundant control
@@ -5711,7 +5727,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
             subtype: evt.subtype || (evt.kind === 'error' ? 'error' : null),
             // Push remains conservative; the in-app rail is allowed to surface
             // every unseen settle because exact watched terminals are suppressed.
-            pushEligible: shouldNotifyTurnDone({ entry, subtype: evt.subtype, startedAt, now: settledAt, minTurnMs: MIN_TURN_MS }),
+            pushEligible: Number(evt.turnRev) !== entry._compactTurnRev && shouldNotifyTurnDone({ entry, subtype: evt.subtype, startedAt, now: settledAt, minTurnMs: MIN_TURN_MS }),
           })
         }
       }
@@ -7269,8 +7285,11 @@ channel
       const hostAdmission = await admitRuntimeTurn()
       if (!hostAdmission) return
       s.compacting = true
+      // The start frame is live only. The roster carries the same clock until the
+      // compaction ends, so an app opened halfway shows it too (Max 2026-12-29).
+      s.compactingAt = Date.now()
       s.compactBy = payload.by
-      bcast('code-event', { term: payload.term, evt: { kind: 'compact', status: 'start', ts: Date.now() } })
+      bcast('code-event', { term: payload.term, evt: { kind: 'compact', status: 'start', ts: s.compactingAt } })
       beginJournalDispatch()
       const accepted = s.session.sendTurn(text)
       if (accepted === false) {
@@ -7279,10 +7298,16 @@ channel
         // Undo the indicator we armed above, or "Compacting…" hangs until some unrelated
         // result lands and prints a false "nothing to compact — context unchanged".
         s.compacting = false
+        s.compactingAt = null
         s.compactBy = null
         bcast('code-event', { term: payload.term, evt: { kind: 'compact', status: 'done', ts: Date.now() } })
         ctlLine('Couldn’t start compacting. Try again in a moment.', { tone: 'caution' })
-      } else transitionCommand(s, turnCid, 'dispatched')
+      } else {
+        transitionCommand(s, turnCid, 'dispatched')
+        beginStructuredTurn(s)
+        s._compactTurnRev = s._turnRev
+        announce()
+      }
       return
     }
     // /usage → report token totals WITHOUT burning an agent turn. Claude folds
@@ -8121,10 +8146,11 @@ setInterval(async () => {
 }, 15_000).unref()
 
 // ── auto-update (OS-service tier only) ─────────────────────────────────
-// launchd (KeepAlive) and systemd (Restart=always) re-run
-// `npx -y thinkpool-pair@latest` on every (re)start, so a clean exit here makes
-// the supervisor pull the newest publish; session-store then resumes the
-// session, so the update is invisible to both people in the room. Gated to
+// launchd and systemd re-run `npx -y thinkpool-pair@latest` after an UNSUCCESSFUL
+// exit only (service.mjs: exit 0 means "stand down, do not restart"), so an update
+// must leave with UPDATE_RESTART_EXIT_CODE. Exiting 0 here left the room offline
+// until somebody restarted it. session-store then resumes the session, so the
+// update is invisible to both people in the room. Gated to
 // THINKPOOL_PAIR_AUTOUPDATE=1 (set by the service installer) because under bare
 // `--supervise` the supervisor respawns the SAME version (exit 0 there just
 // stops it) — self-exiting would loop or kill the bridge, not update it.
@@ -8169,7 +8195,7 @@ if (process.env.THINKPOOL_PAIR_AUTOUPDATE === '1' && VERSION) {
     if (applyRequested) { if (!betweenTurns()) return }
     else if (!isIdle()) return
     process.stderr.write(`\n  ◆ thinkpool-pair ${pendingUpdate} ready (running ${VERSION}) — restarting to update; the room resumes.\n`)
-    shutdown(0, false)   // clean teardown (no farewell banner); service reruns @latest, session-store resumes
+    shutdown(UPDATE_RESTART_EXIT_CODE, false)   // clean teardown (no farewell banner); service reruns @latest, session-store resumes
   }
   const check = async () => {
     const latest = await fetchLatest()

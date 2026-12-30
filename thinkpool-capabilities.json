@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "bundleVersion": 57,
+  "bundleVersion": 58,
   "contracts": [
     {
       "id": "room-coordination",
@@ -129,13 +129,13 @@
     },
     {
       "id": "automation-management",
-      "version": 1,
+      "version": 2,
       "routes": [
         {
           "id": "automation-management",
           "tools": ["list_automations", "read_automation", "create_automation", "update_automation", "pause_automation", "resume_automation", "delete_automation"],
           "trigger": "\\b(automation|automations|schedule|scheduled|recurring|recurrence|pause|resume)\\b|\\b(list_automations|read_automation|create_automation|update_automation|pause_automation|resume_automation|delete_automation)\\b",
-          "prompt": "When the people ask to inspect or manage Automations in this room, use list_automations first to resolve the exact target. Use read_automation before update_automation, pause_automation, resume_automation, or delete_automation so mutations act on current room-scoped state. Use create_automation only when the people asked to schedule unattended work. Mutations are side effects: Plan mode may inspect but must not mutate, and delete_automation requires an explicit request plus the exact current title. Never place credentials or host paths in Automation names or instructions. These tools manage schedules only; scheduled execution stays in the private background runtime and must not be opened or presented as a visible room terminal."
+          "prompt": "Automations are off unless list_automations is exposed to you. While off, say so, never claim anything is scheduled in thinkpool, and if you offer your runtime's own timer, warn that a restart cancels it. When exposed, use list_automations first to find the exact target, and read_automation before update_automation, pause_automation, resume_automation, or delete_automation. Use create_automation only for unattended work the people asked for. Plan mode must not mutate, and deletion requires an explicit request plus the exact current title. Never place credentials or host paths in names or instructions. The scheduled execution stays in the private background runtime and must not be opened or presented as a visible room terminal."
         }
       ],
       "impact": [

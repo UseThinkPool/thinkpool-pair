@@ -110,6 +110,8 @@ const EXPLICIT_SUITE = [
   ['pair-bus.test.mjs', TEST],
   ['room-privacy.test.mjs', TEST],
   ['worker-approval.test.mjs', TEST],
+  ['exit-policy.test.mjs', TEST],
+  ['exit-policy.wiring.test.mjs', TEST],
   ['owner-token-env.wiring.test.mjs', TEST],
   ['cloud-session-transcript.test.mjs', TEST],
   ['direct-pair-room.test.mjs', TEST],
@@ -197,6 +199,7 @@ const SUITE = [...EXPLICIT_SUITE, ...discoveredSuite]
 // of product behavior. The packed harness reports the exact skip count and runs
 // every remaining behavioral contract against the clean-installed artifact.
 const SOURCE_SHAPE_TESTS = new Set([
+  'exit-policy.wiring.test.mjs',
   'owner-token-env.wiring.test.mjs',
   'provider-missing.wiring.test.mjs',
   'crosspost-hop.wiring.test.mjs',
