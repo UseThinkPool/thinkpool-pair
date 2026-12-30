@@ -29,10 +29,22 @@ export function isSafeToRestart({ pendingUpdate, stopping = false, childIdle, ch
   return true                                                         // unattended: every child is safely quiet → auto-apply
 }
 
+// A lane's background tasks (run_in_background Bash, background subagents) live
+// inside its CLI process: restarting the bridge kills them, and their completion is
+// what wakes the agent to finish the work. Hold an update, and the parking of a finished
+// worker, for them; bounded so a forgotten dev server cannot block either forever.
+export const BACKGROUND_HOLD_MAX_MS = 30 * 60_000
+export function backgroundWorkHolds (session, now = Date.now(), maxMs = BACKGROUND_HOLD_MAX_MS) {
+  const count = Number(session?.backgroundTaskCount) || 0
+  const since = Number(session?.backgroundSince) || 0
+  if (count <= 0 || since <= 0) return false
+  return now - since < maxMs
+}
+
 // Child/standalone side: is any structured session mid-turn? Used both to gate a
 // local apply and to make the idle heartbeat honest (idle=false while a turn runs).
 // Accepts a sessions Map whose entries expose turnActive directly or via .session.
-export function turnInFlight(sessions) {
+export function turnInFlight(sessions, now = Date.now()) {
   for (const s of (sessions?.values?.() || [])) {
     const ta = s && (typeof s.session?.turnActive === 'boolean' ? s.session.turnActive : s.turnActive)
     // A permission / question resolver is process-local. Restarting while one is
@@ -46,7 +58,8 @@ export function turnInFlight(sessions) {
     // The same completion receipt drives the room roster. A runtime getter may
     // remain true after its result; only this exact turn's receipt can override it.
     if (s?._initialDispatchPending === true || s?._busyAnn === true
-      || (ta && !settled) || blockingPendingCount(s?.pending) > 0) return true
+      || (ta && !settled) || blockingPendingCount(s?.pending) > 0
+      || backgroundWorkHolds(s?.session ?? s, now)) return true
   }
   return false
 }

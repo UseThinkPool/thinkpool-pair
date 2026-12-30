@@ -39,7 +39,7 @@ function fakeQuery({ prompt }) {
 }
 
 mock.module('@anthropic-ai/claude-agent-sdk', { namedExports: { query: fakeQuery } })
-const { startClaudeSession } = await import('./claude-session.mjs')
+const { startClaudeSession, backgroundWorkCount } = await import('./claude-session.mjs')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 async function waitFor(predicate, timeoutMs = 3000) {
@@ -113,5 +113,38 @@ test('late output inside the Stop window does not resurrect a stopped turn', asy
     release()
     await sleep(60)
     assert.equal(session.turnActive, false, 'a stopped turn stays stopped')
+  } finally { session.end() }
+})
+
+const tasksChanged = (tasks) => ({ type: 'system', subtype: 'background_tasks_changed', tasks })
+
+test('background tasks are tracked from the SDK level signal; ambient watchers do not count', () => {
+  assert.equal(backgroundWorkCount([{ task_id: 'a', task_type: 'local_bash' }]), 1)
+  assert.equal(backgroundWorkCount([{ task_id: 'w', task_type: 'monitor', ambient: true }]), 0)
+  assert.equal(backgroundWorkCount([]), 0)
+  assert.equal(backgroundWorkCount(undefined), 0)
+})
+
+test('a lane with a live background task reports it and refuses to park', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  script = [
+    prose('started a background check'),
+    tasksChanged([{ task_id: 'b1', task_type: 'local_bash', description: 'sleep 40' }, { task_id: 'w1', task_type: 'monitor', description: 'watch', ambient: true }]),
+    result,
+    () => gate,
+    tasksChanged([]),
+  ]
+  const { session, events } = open()
+  try {
+    session.sendTurn('run it in the background')
+    assert.equal(await waitFor(() => events.some((e) => e.kind === 'result')), true)
+    assert.equal(session.turnActive, false, 'the turn itself is over')
+    assert.equal(session.backgroundTaskCount, 1, 'one live non-ambient task')
+    assert.ok(session.backgroundSince > 0)
+    assert.equal(await session.park(), false, 'parking would kill the background task')
+    release()
+    assert.equal(await waitFor(() => session.backgroundTaskCount === 0), true, 'level signal clears the set')
+    assert.equal(session.backgroundSince, 0)
   } finally { session.end() }
 })

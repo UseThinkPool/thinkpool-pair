@@ -158,7 +158,7 @@ import { SHARED_ROOMS_ONLY_NOTE } from './pair-bus.mjs'
 import { createStandalonePairResponder, standalonePairIdentity } from './direct-pair-room.mjs'
 import { dispatchPendingRecap, recoverInterruptedTurn, recoverMissingResumeOnce, sendInterruptedContinue, shouldAttemptNativeResume, supersedeInterruptedResume } from './interrupted-resume.mjs'
 import { supersedeDispatchLease } from './dispatch-lease.mjs'
-import { awaitingAnswer, realtimeRecoveryDecision, turnInFlight } from './update-gate.mjs'
+import { awaitingAnswer, backgroundWorkHolds, realtimeRecoveryDecision, turnInFlight } from './update-gate.mjs'
 import { saveSession, flushSession, deleteSession, loadAll, loadArchived, canResume, loadPtyId, savePtyId, loadNames, saveNames, appendDurableEvents, seedDurableEvents, readDurablePage, readDurableOldestSeq, searchDurableSessionEventsAsync, hasDurableArchive, safeTerminalId, servesHistoryPage, acknowledgePendingScheduledOutcome, commitRecordedScheduledOutcome, deletePendingScheduledOutcome, loadPendingScheduledOutcome, loadPendingScheduledOutcomes, savePendingScheduledOutcome } from './session-store.mjs'
 import { stampEvent, makeSeqCounter, maxSeq, seqable, capReplayEvents, chunkReplayEvents, boundEventForBroadcast, inlineImageBlocks, ImageEventQueue, imageQueueConfig, uploadCodeImage as uploadCodeImageRequest, appendCurrentPersonRequest, buildCheckpointFromLog, buildRecapFromLog, resolveCheckpointCarry, resolveIdleRestoreCarry, RECAP_CAP, trimmedBeforeSeq, firstSeq } from './event-id.mjs'
 import { createLatestReplayPump, replayChunkRanges, replayViewerKey, requestedReplayIds } from './replay-transport.mjs'
@@ -2388,6 +2388,14 @@ async function parkFinishedWorkerRuntime(entry) {
   if (entry.pendingWorkerCompletions?.length || entry.workerCompletionsInFlight?.length || entry.pendingSideContexts?.length || entry.sideContextsInFlight?.length) return false
   if (hasActiveOwnedLane(entry)) return false
   if (typeof entry.session?.park !== 'function') return false
+  // Its background tasks would die with the process, and with them the wake that lets the
+  // worker finish. A task can end without a turn, so nothing else would try again: look back.
+  if (backgroundWorkHolds(entry.session)) {
+    clearTimeout(entry.parkRetryTimer)
+    entry.parkRetryTimer = setTimeout(() => scheduleFinishedWorkerParking(entry), 60_000)
+    entry.parkRetryTimer.unref?.()
+    return false
+  }
   const parked = await entry.session?.park()
   if (!parked) return false
   // A simultaneous explicit close may have removed the lane while the adapter

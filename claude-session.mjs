@@ -293,6 +293,7 @@ function makeInputStream() {
 }
 
 import { applyThinkingDisplay } from './thinking-display.mjs'
+import { backgroundWorkHolds } from './update-gate.mjs'
 
 // Simplify SDK assistant content blocks to a stable wire shape.
 const simplifyBlocks = (blocks = []) => blocks.map((b) => {
@@ -370,6 +371,12 @@ export function buildClaudeSystemPrompt({ terminalRolePrompt, rolePrompt } = {})
       'RESEARCH: the metered research tool requires the person’s agreement. Offer it when external evidence would help, then call it only after they agree; ordinary available read-only sources do not require this paid workflow.',
       'WORKTREES: use the linked worktree assigned to this lane and preserve unrelated changes. If the checkout is shared, create an isolated linked worktree and branch before editing code. A separate branch in the shared checkout is not isolation.',
     ].join(' ')
+}
+
+// Live background work from a background_tasks_changed payload. Ambient tasks
+// (live-update watchers, skip_transcript tasks) are not activity per the SDK.
+export function backgroundWorkCount (tasks) {
+  return Array.isArray(tasks) ? tasks.filter((t) => t && t.ambient !== true).length : 0
 }
 
 // Model activity that can open a turn the SDK started on its own (see the
@@ -486,6 +493,14 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
   // side effects. 90s status default (2026-07-08 hardening: the 529-overload hang).
   const STALL_MS = Math.max(30000, parseInt(process.env.TP_STALL_MS, 10) || 90000)
   let turnActive = false          // true between a sent turn and its `result`
+  // Live background work in this CLI process (run_in_background Bash, background
+  // subagents, workflows). The SDK reports the full set on every membership change
+  // (system/background_tasks_changed, REPLACE semantics); ambient watchers are not
+  // activity. A restart or park kills the process and every task with it, and the
+  // task's completion is what wakes the agent, so update/park gates hold for it.
+  // Per-process: reset whenever the CLI (re)starts.
+  let backgroundTaskCount = 0
+  let backgroundSince = 0
   let lastEvtTs = Date.now()      // wall-clock of the most recent emitted event
   let stalledSent = false         // one `stalled` per stall, not a storm
   // Auto-restart (item 1) — a transient upstream stream drop (e.g. Anthropic
@@ -1151,6 +1166,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     if (!started && !admitted && !admitColdStart()) return false
     if (spawnT0 == null) spawnT0 = Date.now()
     started = true
+    backgroundTaskCount = 0; backgroundSince = 0
     // Per-query AbortController (child of the session `ac`): lets a model switch kill
     // just this query. Resolve the previous qDone in case it's still pending.
     if (qDoneResolve) { try { qDoneResolve() } catch { /* noop */ } }
@@ -1222,6 +1238,13 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
         }
         switch (m.type) {
           case 'system':
+            if (m.subtype === 'background_tasks_changed') {
+              const live = backgroundWorkCount(m.tasks)
+              if (live > 0 && backgroundTaskCount === 0) backgroundSince = Date.now()
+              if (live === 0) backgroundSince = 0
+              backgroundTaskCount = live
+              break
+            }
             // Live thinking-token progress — the running estimate while the
             // model reasons, surfaced as the indicator's ↓ N tokens. Coarse,
             // emitted during extended thinking; not a per-token stream.
@@ -1919,6 +1942,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     // result is durably emitted, then releases that worker's host-capacity lease.
     async park() {
       if (closed || parking || turnActive || abortPending || resilienceRetryPending || compacting) return false
+      if (backgroundWorkHolds({ backgroundTaskCount, backgroundSince })) return false
       if (!started) return true
       parking = true
       const dying = qDone
@@ -1989,5 +2013,8 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     supportsNativeCommand(name) { return nativeSlashCommands ? nativeSlashCommands.has(String(name).replace(/^\/+/, '')) : null },
     get mode() { return mode },
     get turnActive() { return turnActive },   // a turn is in flight (gates between-turns update restart — Slice 3 Contract #1)
+    // Live non-ambient background tasks (update/park gates). They die with the process.
+    get backgroundTaskCount() { return started ? backgroundTaskCount : 0 },
+    get backgroundSince() { return started ? backgroundSince : 0 },
   }
 }
