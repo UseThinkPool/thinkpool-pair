@@ -65,10 +65,21 @@ export function resolveHermesOpenModel(model, catalog = [], { strictCatalog = fa
 function firstVisible(candidates, catalog) {
   const visible = modelCatalogValues(catalog)
   for (const candidate of candidates) if (visible.has(candidate)) return candidate
-  if (candidates === CODEX_SCAFFOLD) {
-    for (const model of visible) if (/spark/i.test(model)) return model
-  }
+  // Codex renames its models every few months (gpt-5.6-terra, gpt-6.1-terra), so
+  // after the known names take the newest advertised member of the same family.
+  if (candidates === CODEX_SCAFFOLD) return newestOfFamily(visible, /luna|mini|spark/i)
+  if (candidates === CODEX_BALANCED) return newestOfFamily(visible, /terra/i)
   return undefined
+}
+
+const modelVersion = (model) => (String(model).match(/(\d+)(?:\.(\d+))?/) || []).slice(1, 3).map((part) => Number(part) || 0)
+
+function newestOfFamily(visible, family) {
+  return [...visible].filter((model) => family.test(model)).sort((a, b) => {
+    const [aMajor = 0, aMinor = 0] = modelVersion(a)
+    const [bMajor = 0, bMinor = 0] = modelVersion(b)
+    return bMajor - aMajor || bMinor - aMinor
+  })[0]
 }
 
 function firstVisibleMatching(catalog, patterns) {
@@ -135,15 +146,18 @@ export function resolveCodexModel(requested, catalog = []) {
  * Effective model for a codex lane open. `requested` is the explicit pick OR the
  * host config.toml default (readCodexDefaultModel). A requested model that is not
  * in the account catalog must NOT degrade to "omit -m": codex then falls back to
- * its own config.toml default, which — if that default is itself stale (e.g.
- * gpt-5.1-codex-max after OpenAI pulled it from ChatGPT-plan availability) — 400s
- * every model-less spawn before the first token ("The 'gpt-5.1-codex-max' model is
- * not supported when using Codex with a ChatGPT account"). Fall back to the
- * advertised balanced default instead; undefined only when the catalog is empty.
+ * its own config.toml default, which 400s every turn when the account's plan does
+ * not include it ("The 'gpt-5.6-sol' model is not supported when using Codex with
+ * a ChatGPT account"). Use the default Codex reports for this account, then the
+ * balanced tier, then anything advertised. Undefined only for an empty catalog.
  */
 export function codexSpawnModelFor(requested, catalog = []) {
-  return resolveCodexModel(requested, catalog)
-    || flowLaneModelFor({ sliceType: 'feature', runtime: 'codex', catalog })
+  const known = resolveCodexModel(requested, catalog) || resolveCodexModel(process.env.TP_FLOW_CODEX_LANE_MODEL, catalog)
+  if (known) return known
+  const accountDefault = (Array.isArray(catalog) ? catalog : []).find((model) => model?.isDefault === true)
+  return resolveCodexModel(accountDefault?.value || accountDefault?.slug, catalog)
+    || firstVisible(CODEX_BALANCED, catalog)
+    || [...modelCatalogValues(catalog)][0]
 }
 
 export function assertRuntimeModelCompatible({ runtime = 'claude', provider = null, model } = {}) {

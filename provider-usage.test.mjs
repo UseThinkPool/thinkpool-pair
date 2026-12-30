@@ -21,6 +21,7 @@ import {
   codexWindowsFromSnapshot,
   createProviderUsageReader,
   epochMs,
+  hermesGatewayPython,
   hermesBalanceFromOutput,
   resetHermesRuntimeCache,
   sanitizeClaudeSnapshot,
@@ -245,7 +246,7 @@ test('Hermes reads the account core output exactly, signed out vs balance vs mal
     providers: () => [],
     exec: async (command, args, options) => {
       execCalls.push({ command, args, env: options?.env })
-      if (args[0] === '--version') return 'Hermes Agent v1.0.0\nInstall directory: /opt/hermes\n'
+      if (args[0] === '--version') return 'Hermes Agent v0.19.0\nInstall directory: /opt/hermes\n'
       if (args[0] === 'config') return 'Config: /home/max/.hermes/profiles/thinkpool/config.yaml\nModel: {"provider": "nous", "model": "x"}\n'
       if (failBalance) throw new Error('balance failed')
       return '__TP_USAGE__{"ok":true,"logged_in":true,"balances":{"Total usable":19.5}}'
@@ -630,7 +631,7 @@ test('Hermes resolves install and profile in parallel, caches them, and reports 
   await new Promise((resolve) => setTimeout(resolve, 5))
   assert.equal(typeof resolveVersion, 'function', 'version probe started')
   assert.equal(typeof resolveConfig, 'function', 'config probe started in parallel')
-  resolveVersion('Hermes Agent v1.0.0\nInstall directory: /opt/hermes\n')
+  resolveVersion('Hermes Agent v0.19.0\nInstall directory: /opt/hermes\n')
   resolveConfig('Config: /home/max/.hermes/profiles/thinkpool/config.yaml\nModel: {"provider": "nous", "model": "x"}\n')
   const entry = (await pending)[0]
   assert.equal(entry.state, PROVIDER_USAGE_STATES.OK)
@@ -813,4 +814,31 @@ test('Antigravity that never answers ends as unavailable, not pending forever', 
   assert.equal(ended.pending, undefined)
   assert.ok(PROVIDER_USAGE_GRACE_MS < 9000, 'answers before the page stops waiting')
   assert.ok(AGY_USAGE_TIMEOUT_MS > PROVIDER_USAGE_TIMEOUT_MS)
+})
+
+test('Hermes 1.x balance runs in the Python that Hermes reports, never its CLI', async () => {
+  const command = JSON.stringify(['/opt/py/bin/python3', '-I', '-c', "import sys; sys.path.insert(0, '/opt/hermes'); import runpy; runpy.run_module('hermes_cli.main', run_name='__main__')"])
+  const runtime = hermesGatewayPython(`noise\n${command}\n`)
+  assert.equal(runtime.python, '/opt/py/bin/python3')
+  assert.deepEqual(runtime.args.slice(0, 2), ['-I', '-c'])
+  assert.match(runtime.args[2], /^import sys; sys\.path\.insert\(0, '\/opt\/hermes'\); import runpy;\nimport json, re/)
+  assert.doesNotMatch(runtime.args[2], /hermes_cli\.main/)
+  assert.throws(() => hermesGatewayPython('["python3","-c","print(1)"]'))
+
+  resetHermesRuntimeCache()
+  const calls = []
+  const reader = createProviderUsageReader({
+    enabledRuntimes: ['thinkpool'], providers: () => [],
+    exec: async (name, args) => {
+      calls.push(name)
+      if (args[0] === '--version') return 'Hermes Agent v1.1.2\nInstall directory: /opt/hermes\n'
+      if (args[0] === 'config') return 'Config: /home/x/.hermes/profiles/thinkpool/config.yaml\nModel: {"provider": "nous", "model": "x"}\n'
+      if (args[0] === '--print-runtime-command') return command
+      return '__TP_USAGE__{"ok":true,"logged_in":true,"balances":{"Total usable":3}}'
+    },
+  })
+  const hermes = (await reader.read()).find((entry) => entry.id === 'hermes')
+  assert.equal(hermes.balance.amountLeft, 3)
+  assert.deepEqual(calls, ['thinkpool', 'thinkpool', 'hermes', '/opt/py/bin/python3'])
+  resetHermesRuntimeCache()
 })

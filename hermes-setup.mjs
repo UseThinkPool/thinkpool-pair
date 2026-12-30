@@ -2,8 +2,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import YAML from 'yaml'
-import { probeHermesRuntime } from './hermes-probe.mjs'
+import { hermesGatewayGuardEntry, hermesUsesGateway, probeHermesRuntime, HERMES_VERSION } from './hermes-probe.mjs'
+import { HERMES_GATEWAY_TOOLSETS } from './hermes-policy.mjs'
 
 export const HERMES_PROFILE = 'thinkpool'
 export const HERMES_PROVIDER = 'nous'
@@ -15,8 +17,11 @@ const clean = (value) => String(value || '').replace(/[\r\n]+/g, ' ').trim()
 const commandText = (guardPath) => `node ${JSON.stringify(guardPath)}`
 const isObject = (value) => value != null && typeof value === 'object' && !Array.isArray(value)
 const isThinkPoolGuard = (entry) => isObject(entry)
-  && ['^delegate_task$', '^(delegate_task|terminal)$'].includes(entry.matcher)
-  && new RegExp(`${HERMES_GUARD_FILENAME.replaceAll('.', '\\.')}$`).test(String(entry.command || '').replace(/["']/g, ''))
+  && (entry.matcher == null || ['^delegate_task$', '^(delegate_task|terminal)$'].includes(entry.matcher))
+  && new RegExp(`${HERMES_GUARD_FILENAME.replaceAll('.', '\\.')}( --lane-policy)?$`).test(String(entry.command || '').replace(/["']/g, ''))
+// Messaging plugins the Hermes 1.x updater installs into every profile by itself.
+// A coding lane never uses them.
+const HERMES_DEFAULT_PLUGINS = ['google', 'hermes-mobile-app-connector', 'qqbot', 'weixin']
 
 export function hermesGuardPath({ homeDir = os.homedir(), env = process.env, platform = process.platform } = {}) {
   const dataRoot = platform === 'win32'
@@ -39,6 +44,69 @@ export function refreshHermesCatastrophicGuard({
   const installed = hermesCatastrophicGuardPath({ homeDir, env, platform })
   if (!fsImpl.existsSync(installed) || fsImpl.readFileSync(installed, 'utf8') === source) return false
   atomicWrite(installed, source, { fsImpl, mode: 0o600 })
+  return true
+}
+
+// ── Hermes 1.x lane policies ─────────────────────────────────────────────────
+// One file per native session, next to the installed guard that reads it.
+export function hermesLanePolicyPath(sessionId, options = {}) {
+  const name = createHash('sha256').update(String(sessionId)).digest('hex')
+  return path.join(path.dirname(hermesGuardPath(options)), 'hermes-lanes', `${name}.json`)
+}
+
+export function writeHermesLanePolicy(sessionId, policy, { fsImpl = fs, ...options } = {}) {
+  if (!sessionId) throw new Error('Hermes lane policy requires a session id')
+  const file = hermesLanePolicyPath(sessionId, options)
+  wroteLanePolicy = true
+  fsImpl.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  atomicWrite(file, `${JSON.stringify(policy)}\n`, { fsImpl, mode: 0o600 })
+  return file
+}
+
+// Without its policy file every further tool call in that session is refused.
+export function removeHermesLanePolicy(sessionId, { fsImpl = fs, ...options } = {}) {
+  if (sessionId) fsImpl.rmSync(hermesLanePolicyPath(sessionId, options), { force: true })
+}
+
+// A crashed bridge leaves its files behind. They already grant nothing (the guard
+// checks the owning process), so this only keeps a reused pid from reviving one.
+// Files with our own pid are leftovers only before this process writes its first.
+let wroteLanePolicy = false
+export function pruneHermesLanePolicies({ fsImpl = fs, isAlive = (pid) => { try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' } }, ...options } = {}) {
+  const dir = path.dirname(hermesLanePolicyPath('-', options))
+  let names = []
+  try { names = fsImpl.readdirSync(dir) } catch { return 0 }
+  let removed = 0
+  for (const name of names.filter((item) => item.endsWith('.json'))) {
+    const file = path.join(dir, name)
+    try {
+      const pid = JSON.parse(fsImpl.readFileSync(file, 'utf8'))?.bridgePid
+      if (Number.isInteger(pid) && isAlive(pid) && (pid !== process.pid || wroteLanePolicy)) continue
+    } catch { /* unreadable: remove it */ }
+    try { fsImpl.rmSync(file, { force: true }); removed++ } catch { /* another bridge removed it */ }
+  }
+  return removed
+}
+
+// Hermes 1.x loads a repository's own .agents/skills only when the profile trusts
+// that repository. 0.x lanes always had them, so trust exactly the lane's root.
+export function trustHermesProjectSkills(cwd, configPath, { fsImpl = fs } = {}) {
+  let root = path.resolve(cwd)
+  while (!fsImpl.existsSync(path.join(root, '.git'))) {
+    const parent = path.dirname(root)
+    if (parent === root) return false
+    root = parent
+  }
+  if (!fsImpl.existsSync(path.join(root, '.agents', 'skills'))) return false
+  root = fsImpl.realpathSync(root)
+  const config = YAML.parse(fsImpl.readFileSync(configPath, 'utf8'))
+  if (!isObject(config)) return false
+  const skills = isObject(config.skills) ? config.skills : (config.skills = {})
+  const trusted = [skills.trusted_project_dirs].flat().filter((item) => typeof item === 'string')
+  if (trusted.includes(root)) return false
+  // Deleted worktrees would otherwise pile up here.
+  skills.trusted_project_dirs = [...trusted.filter((item) => fsImpl.existsSync(item)), root]
+  atomicWrite(configPath, YAML.stringify(config, { lineWidth: 0 }), { fsImpl, mode: 0o600 })
   return true
 }
 
@@ -97,6 +165,8 @@ export function setupHermesRuntime({
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const profileArgs = ['-p', profile]
+  const version = clean(run(['--version'], { timeout: 60_000 })).match(HERMES_VERSION)?.[1] || ''
+  const gateway = hermesUsesGateway(version)
   let show = ''
   let created = false
   try { show = run(['profile', 'show', profile]) } catch { /* absent */ }
@@ -146,8 +216,23 @@ export function setupHermesRuntime({
   const prior = hooks.pre_tool_call || []
   hooks.pre_tool_call = [
     ...prior.filter((entry) => !isThinkPoolGuard(entry)),
-    { matcher: '^(delegate_task|terminal)$', command: commandText(hermesGuardPath({ homeDir, env, platform })), timeout: 5 },
+    gateway
+      ? hermesGatewayGuardEntry(hermesGuardPath({ homeDir, env, platform }))
+      : { matcher: '^(delegate_task|terminal)$', command: commandText(hermesGuardPath({ homeDir, env, platform })), timeout: 5 },
   ]
+  if (gateway) {
+    config.platform_toolsets = { ...(isObject(config.platform_toolsets) ? config.platform_toolsets : {}), acp: [...HERMES_GATEWAY_TOOLSETS] }
+    // Keep the lane's thinkpool tools directly callable instead of behind search.
+    config.tools = { ...(isObject(config.tools) ? config.tools : {}) }
+    config.tools.tool_search = { ...(isObject(config.tools.tool_search) ? config.tools.tool_search : {}), enabled: 'off' }
+    const plugins = isObject(config.plugins) ? config.plugins : {}
+    const listed = (value) => (Array.isArray(value) ? value : [])
+    config.plugins = {
+      ...plugins,
+      enabled: listed(plugins.enabled).filter((name) => !HERMES_DEFAULT_PLUGINS.includes(name)),
+      disabled: [...new Set([...listed(plugins.disabled), ...HERMES_DEFAULT_PLUGINS])],
+    }
+  }
 
   const guardPath = hermesGuardPath({ homeDir, env, platform })
   const catastrophicPath = hermesCatastrophicGuardPath({ homeDir, env, platform })
@@ -165,7 +250,10 @@ export function setupHermesRuntime({
     // Hermes does not refresh an existing approval when the same command's
     // script mtime changes. Revoke only thinkpool's exact guard command, then
     // let the synthetic test consent to that exact command again.
-    run([...profileArgs, 'hooks', 'revoke', commandText(guardPath)], { env: consentEnv })
+    const guardCommand = hooks.pre_tool_call.at(-1).command
+    run([...profileArgs, 'hooks', 'revoke', guardCommand], { env: consentEnv })
+    // 1.x records consent only when a command that starts the agent registers it.
+    if (gateway) run([...profileArgs, '--accept-hooks', 'acp', '--check'], { env: consentEnv, timeout: 60_000 })
     const testOutput = run([...profileArgs, 'hooks', 'test', 'pre_tool_call', '--for-tool', 'delegate_task'], { env: consentEnv })
     if (!/(?:action|decision)["']?\s*[:=]\s*["']block/i.test(testOutput)
       || !/thinkpool blocks hidden Hermes delegation/i.test(testOutput)) {
@@ -173,7 +261,7 @@ export function setupHermesRuntime({
     }
     run([...profileArgs, 'hooks', 'doctor'], { env: consentEnv })
     run([...profileArgs, 'acp', '--check'], { env: consentEnv })
-    const probe = probeHermesRuntime({ command, prefixArgs: profileArgs, execFile, env: consentEnv, fsImpl })
+    const probe = probeHermesRuntime({ command, prefixArgs: profileArgs, execFile, env: gateway ? env : consentEnv, fsImpl })
     if (!probe.available) throw new Error(`Hermes setup did not pass the final runtime probe: ${probe.reason || 'unavailable'}`)
     return { ...probe, profile, created, mode: created ? mode : 'existing', guardPath, configPath }
   } catch (error) {

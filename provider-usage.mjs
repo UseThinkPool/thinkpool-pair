@@ -21,6 +21,7 @@
 // built-in Anthropic provider. A Claude lane running on a BYOK key never feeds this
 // card, and the bridge never reads the Claude login or keychain.
 
+import { HERMES_VERSION, hermesUsesGateway } from './hermes-probe.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -517,6 +518,18 @@ let hermesRuntimeCache = null
 
 export function resetHermesRuntimeCache() { hermesRuntimeCache = null }
 
+// Hermes 1.x manages its own Python and (only as `hermes`, not through a profile
+// wrapper) reports how to start it: an argv whose
+// last item sets up the environment and then runs the CLI. Keep the setup and run
+// the balance script instead of the CLI.
+export function hermesGatewayPython(output) {
+  const argv = JSON.parse(String(output).trim().split(/\r?\n/).at(-1))
+  const code = Array.isArray(argv) ? String(argv.at(-1)) : ''
+  const cli = code.lastIndexOf('runpy.run_module(')
+  if (cli < 0 || argv.at(-2) !== '-c' || !path.isAbsolute(String(argv[0]))) throw new Error('Hermes runtime command not recognised')
+  return { python: argv[0], args: [...argv.slice(1, -1), `${code.slice(0, cli).trim()}\n${HERMES_BALANCE_SCRIPT}`] }
+}
+
 async function defaultReadHermes({ exec, env = process.env, timeoutMs = PROVIDER_USAGE_TIMEOUT_MS } = {}) {
   const childEnv = hermesCleanEnv(env)
   const cacheKey = `thinkpool\0${childEnv.HOME || ''}\0${childEnv.PATH || ''}\0${childEnv.XDG_DATA_HOME || ''}`
@@ -534,7 +547,9 @@ async function defaultReadHermes({ exec, env = process.env, timeoutMs = PROVIDER
       const config = configOut.match(/Config:\s*(.+?)(?:\r?\n|$)/i)?.[1]?.trim() || ''
       const profile = config ? path.dirname(config) : ''
       if (!profile || !path.isAbsolute(profile) || path.basename(profile) !== 'thinkpool') throw new Error('Hermes profile unavailable')
-      runtime = { key: cacheKey, python: path.join(install, 'venv', 'bin', 'python'), profile }
+      runtime = { key: cacheKey, profile, ...(hermesUsesGateway(versionOut.match(HERMES_VERSION)?.[1])
+        ? hermesGatewayPython(await exec('hermes', ['--print-runtime-command'], { encoding: 'utf8', timeout: timeoutMs, env: childEnv }).then(cleanExecText))
+        : { python: path.join(install, 'venv', 'bin', 'python'), args: ['-c', HERMES_BALANCE_SCRIPT] }) }
       hermesRuntimeCache = runtime
     } catch (error) {
       hermesRuntimeCache = null
@@ -542,7 +557,7 @@ async function defaultReadHermes({ exec, env = process.env, timeoutMs = PROVIDER
     }
   }
   try {
-    const out = await exec(runtime.python, ['-c', HERMES_BALANCE_SCRIPT], {
+    const out = await exec(runtime.python, runtime.args, {
       encoding: 'utf8',
       timeout: timeoutMs,
       env: { ...childEnv, HERMES_HOME: runtime.profile },

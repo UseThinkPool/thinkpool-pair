@@ -29,9 +29,13 @@ const diffInput = (content) => {
   }
 }
 
+// Hermes 1.x registers a session's MCP server as `editor_<name>_<hash>`. Rooms,
+// risk rules and permission cards know the tools by their canonical name.
+export const canonicalHermesToolName = (name) => String(name || '').replace(/^mcp__editor_thinkpool_[0-9a-f]+__/i, 'mcp__thinkpool__')
+
 export function hermesToolFor(update = {}) {
   const kind = String(update.kind || '').toLowerCase()
-  const title = String(update.title || '')
+  const title = canonicalHermesToolName(update.title)
   const raw = update.rawInput && typeof update.rawInput === 'object' ? update.rawInput : {}
   const server = String(update.server || raw.server || '')
   const tool = String(update.tool || raw.tool || raw.name || '')
@@ -224,6 +228,8 @@ export class HermesEventMapper {
     // ACP envelope: no-op and failure also return end_turn.
     const text = String(this.turnText || this.text || '')
     const hit = text.match(/Context compressed:\s*(\d+)\s*->\s*(\d+)\s*messages[\s\S]*?~?([\d,]+)\s*->\s*~?([\d,]+)\s*tokens/i)
+      // Hermes 1.x wording.
+      || text.match(/Compressed:\s*(\d+)\s*→\s*(\d+)\s*messages[\s\S]*?~?([\d,]+)\s*→\s*~?([\d,]+)\s*tokens/i)
     if (!hit) return null
     return {
       preMessages: Number(hit[1]), postMessages: Number(hit[2]),

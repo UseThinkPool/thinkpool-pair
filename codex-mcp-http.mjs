@@ -26,6 +26,7 @@ export async function startCodexMcpHttp({ sdkServer, host = '127.0.0.1' } = {}) 
   // Keep exactly one active child session per lane. A new initialize atomically
   // retires the old server+transport before receiving its own isolated instance.
   let active = null
+  let toolListRequests = 0
   let handoffChain = Promise.resolve()
 
   const retireActive = () => {
@@ -49,6 +50,11 @@ export async function startCodexMcpHttp({ sdkServer, host = '127.0.0.1' } = {}) 
     if (!instance?.connect) throw new TypeError('Codex MCP session factory did not return an SDK MCP server instance')
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() })
     await instance.connect(transport)
+    const receive = transport.onmessage
+    transport.onmessage = (message, extra) => {
+      if (message?.method === 'tools/list') toolListRequests++
+      return receive?.(message, extra)
+    }
     active = { instance, transport }
     return active
   }
@@ -106,6 +112,8 @@ export async function startCodexMcpHttp({ sdkServer, host = '127.0.0.1' } = {}) 
   let closed = false
   return {
     url,
+    // Lets a runtime that lists MCP tools late prove its client read them.
+    get toolListRequests() { return toolListRequests },
     async handoff() {
       if (closed) return
       await serializeHandoff(async () => { void retireActive() })

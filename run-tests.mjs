@@ -146,6 +146,8 @@ const EXPLICIT_SUITE = [
   ['hermes-event-mapper.test.mjs', TEST],
   ['hermes-session.test.mjs', TEST],
   ['hermes-probe.test.mjs', TEST],
+  ['hermes-gateway.test.mjs', TEST],
+  ['lane-models.test.mjs', TEST],
   ['hermes-setup.test.mjs', TEST],
   ['hermes-isolation.test.mjs', TEST],
   ['hermes-policy.test.mjs', TEST],

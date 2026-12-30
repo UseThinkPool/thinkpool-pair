@@ -282,6 +282,8 @@ export function codexModelsFromNativeList(models = []) {
         (model.supportedReasoningEfforts || []).map((item) => item?.reasoningEffort || item),
       ),
       serviceTiers: normalizeCodexServiceTierList(model.additionalSpeedTiers),
+      // Codex marks the model this account's plan opens on by default.
+      ...(model.isDefault === true ? { isDefault: true } : {}),
     }))
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "thinkpool-pair",
-  "version": "0.7.520",
+  "version": "0.7.521",
   "description": "Connect Claude Code, Codex, or Hermes on your computer to a thinkpool Code room.",
   "license": "Apache-2.0",
   "repository": {

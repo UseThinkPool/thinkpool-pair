@@ -22,6 +22,20 @@ export const CODING_TOOLS = Object.freeze([
   'browser_dialog', 'todo', 'memory', 'execute_code',
 ])
 
+// Hermes 1.x runs the agent in its own gateway process, renamed some tools and
+// replaced the per-action browser tools. `skill_manage` and `browser_vault` stay
+// out on purpose: 0.x lanes never had them either.
+export const GATEWAY_CODING_TOOLS = Object.freeze([
+  'web_search', 'web_extract', 'terminal', 'process_manage', 'read_file', 'write_file',
+  'patch', 'search_files', 'vision_analyze', 'skills_list', 'skill_view',
+  'browser_exec', 'browser_cdp', 'browser_dialog', 'todo_list', 'memory', 'execute_code',
+])
+// Named toolsets the isolated profile gives ACP sessions. `no_mcp` keeps the
+// profile's own MCP servers out; the lane's thinkpool server is per session.
+export const HERMES_GATEWAY_TOOLSETS = Object.freeze([
+  'web', 'terminal', 'file', 'browser', 'vision', 'skills', 'todo', 'memory', 'code_execution', 'no_mcp',
+])
+
 const READ_ONLY_TOOLS = Object.freeze(['read_file', 'search_files'])
 // Hermes providers advertise capabilities conditionally (for example browser
 // CDP/dialog support depends on the installed browser integration).  These are
@@ -29,6 +43,9 @@ const READ_ONLY_TOOLS = Object.freeze(['read_file', 'search_files'])
 // work; the complete coding allowlist above remains permitted when available.
 export const ESSENTIAL_CODING_TOOLS = Object.freeze([
   'terminal', 'process', 'read_file', 'write_file', 'patch', 'search_files',
+])
+const GATEWAY_ESSENTIAL_CODING_TOOLS = Object.freeze([
+  'terminal', 'process_manage', 'read_file', 'write_file', 'patch', 'search_files',
 ])
 const ROLE_REQUIRED = Object.freeze({
   ordinary: [...PEER_MCP_TOOLS, ...AUTOMATION_MCP_TOOLS, HERMES_QUESTION_MCP_TOOL, MCP_FLIGHT_RECORDER_TOOL, PROJECT_INTELLIGENCE_TOOL, ROOM_FILE_DELIVERY_TOOL, 'spawn_terminal', 'close_terminal'],
@@ -91,4 +108,22 @@ export function hermesExactInventory(role, options = {}) {
 
 export function hermesPolicyEnv(role, options = {}) {
   return JSON.stringify(hermesPolicyForRole(role, options))
+}
+
+// Hermes 1.x: the same role policy, enforced per tool call by the profile's
+// pre_tool_call hook (hermes-delegation-guard.mjs) instead of an in-process patch.
+// `bridgePid` ties the lane to this bridge: Hermes keeps a turn running after its
+// client dies, so the hook refuses tools once the owning bridge is gone.
+export function hermesGatewayLanePolicy(role, { mcpTools, cwd, bridgePid = process.pid } = {}) {
+  const policy = hermesPolicyForRole(role, { mcpTools })
+  const restricted = role === 'plan' || role === 'manual-review'
+  return Object.freeze({
+    version: HERMES_POLICY_VERSION,
+    role,
+    builtinTools: restricted ? READ_ONLY_TOOLS : GATEWAY_CODING_TOOLS,
+    requiredBuiltinTools: restricted ? READ_ONLY_TOOLS : GATEWAY_ESSENTIAL_CODING_TOOLS,
+    mcpTools: policy.mcpTools,
+    cwd: String(cwd || ''),
+    bridgePid,
+  })
 }

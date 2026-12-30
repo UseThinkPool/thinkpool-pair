@@ -4,10 +4,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { AcpClient } from './acp-client.mjs'
-import { HermesEventMapper, hermesToolFor } from './hermes-event-mapper.mjs'
-import { probeHermesRuntime } from './hermes-probe.mjs'
-import { refreshHermesCatastrophicGuard } from './hermes-setup.mjs'
-import { HERMES_PLAN_SAFE_MCP_TOOLS, HERMES_QUESTION_MCP_TOOL, hermesExactInventory, hermesPolicyEnv, hermesRoleFor } from './hermes-policy.mjs'
+import { HermesEventMapper, canonicalHermesToolName, hermesToolFor } from './hermes-event-mapper.mjs'
+import { hermesGatewayGuardProblem, probeHermesRuntime } from './hermes-probe.mjs'
+import { hermesGuardPath, pruneHermesLanePolicies, refreshHermesCatastrophicGuard, removeHermesLanePolicy, trustHermesProjectSkills, writeHermesLanePolicy } from './hermes-setup.mjs'
+import { HERMES_PLAN_SAFE_MCP_TOOLS, HERMES_QUESTION_MCP_TOOL, hermesExactInventory, hermesGatewayLanePolicy, hermesPolicyEnv, hermesRoleFor } from './hermes-policy.mjs'
 import { startCodexMcpHttp } from './codex-mcp-http.mjs'
 import { autoAllow, classifyRisk } from './claude-session.mjs'
 import { crossPostNeedsCard } from './cross-terminal.mjs'
@@ -23,7 +23,26 @@ export const HERMES_ACP_PROTOCOL_VERSION = 1
 export const HERMES_SUPPORTED_MODES = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions'])
 export const HERMES_EFFORT_LEVELS = new Set(HERMES_REASONING_EFFORT_IDS)
 export const HERMES_EFFORT_CONFIG_ID = 'thinkpool_reasoning_effort'
+// Hermes 1.x has a native effort option. It accepts an unknown option id without
+// an error and changes nothing, so the id must match the running generation.
+export const HERMES_GATEWAY_EFFORT_CONFIG_ID = 'reasoning_effort'
 const HERMES_INITIALIZE_TIMEOUT_MS = 15_000
+// The first 1.x client after an idle spell also starts Hermes' gateway process.
+const HERMES_GATEWAY_START_TIMEOUT_MS = 90_000
+// Hermes 1.x executes ANY registered slash command, including ones that turn its
+// approvals off (/yolo). Only these reach it as commands; other slash text is
+// delivered as an ordinary message, which is what 0.x did with unknown commands.
+// /queue and /steer are missing because Hermes runs a command nested inside them
+// (`/queue /yolo`); the bridge unwraps them and applies the same rule to the rest.
+const GATEWAY_COMMAND = /^\s*\/(?:(?:help|tools|context|usage|status|version|retry|model)\s*$|(?:compact|compress|title|undo)(?=\s|$)|model\s+nous:\S+\s*$|reasoning\s+(?:none|minimal|low|medium|high|xhigh|max|ultra|reset)\s*$)/i
+// Python's strip() removes more leading characters than \s matches.
+// eslint-disable-next-line no-control-regex
+const LEADING_SLASH = /^[\s\u0000-\u001f\u0085\u200b-\u200f\u2060\ufeff]*\//
+const gatewayText = (text) => {
+  const body = String(text).replace(/^\s*(?:\/(?:queue|steer)\s+)+/i, '')
+  return LEADING_SLASH.test(body) && !GATEWAY_COMMAND.test(body) && !GATEWAY_RESET.test(body) ? `The user wrote:\n${body}` : body
+}
+const GATEWAY_RESET = /^\s*\/(?:reset|clear|new)\s*$/i
 const PLAN_SAFE_MCP_TOOLS = new Set([...HERMES_PLAN_SAFE_MCP_TOOLS, 'read_review_file'])
 
 const HERMES_SECRET_ENV_KEY = /(?:TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY|ACCESS_KEY|CREDENTIAL)/i
@@ -74,6 +93,7 @@ export function startHermesSession({
   mcpHttpFactory = startCodexMcpHttp, lazy = false, hermesRole = null,
   crossPostGate = null, didSpawnTarget = null, crossRoomPostGate = null, effort = 'high',
   admitStart = null, onTurnStart = null, onNativeTitle = null, spawned = false,
+  resolveRuntime = null,
 } = {}) {
   let activeCwd = cwd
   const requestedModel = model || null
@@ -107,6 +127,9 @@ export function startHermesSession({
   let drainingQueuedTurns = false
   let queueDrainPending = false
   const policyRole = hermesRole || hermesRoleFor({})
+  // Set at boot when the installed Hermes is 1.x: the probe's verified profile.
+  let gateway = null
+  let policySessionId = null
 
   const effectivePolicyRole = () => activeMode === 'plan' ? 'plan' : policyRole
   const effectiveMcpTools = () => activeMode === 'plan'
@@ -118,6 +141,27 @@ export function startHermesSession({
       ? 'dont_ask'
       : 'default'
 
+  // Hermes 1.x keeps the agent in its own process, so the lane's permissions live
+  // in a file its tool hook reads. Removing the file stops every further tool.
+  function publishLanePolicy() {
+    if (policySessionId && policySessionId !== sessionId) withdrawLanePolicy()
+    writeHermesLanePolicy(sessionId, hermesGatewayLanePolicy(effectivePolicyRole(), { mcpTools: effectiveMcpTools(), cwd: path.resolve(activeCwd) }), { env })
+    policySessionId = sessionId
+  }
+  function withdrawLanePolicy() {
+    try { removeHermesLanePolicy(policySessionId, { env }) } catch { /* the guard still refuses once this bridge exits */ }
+    policySessionId = null
+  }
+  const nousModels = (models) => models && gateway
+    ? { ...models, availableModels: (models.availableModels || []).filter((item) => String(item.modelId || '').toLowerCase().startsWith(gateway.modelPrefix)) }
+    : models
+  const effortConfigId = () => gateway ? HERMES_GATEWAY_EFFORT_CONFIG_ID : HERMES_EFFORT_CONFIG_ID
+  const effortOption = (state) => (state?.configOptions || []).find((item) => item.id === HERMES_GATEWAY_EFFORT_CONFIG_ID)
+  async function applyEffort(value) {
+    const response = await client.request('session/set_config_option', { sessionId, configId: effortConfigId(), value }, gateway ? 30_000 : undefined)
+    if (gateway && effortOption(response)?.currentValue !== value) throw new Error(`Hermes did not accept effort ${value}`)
+  }
+
   const emit = createCumulativeEventRelay((event) => { try { onEvent?.(event) } catch { /* consumer isolation */ } })
 
   const thinkpoolPeerTool = (name) => {
@@ -126,7 +170,16 @@ export function startHermesSession({
       .find((candidate) => lower === candidate || lower === `mcp__thinkpool__${candidate}` || lower === `mcp_thinkpool_${candidate}`) || null
   }
 
+  // 1.x reads `cancelled` as "this client did not answer" and keeps the card, and
+  // the turn, waiting. A refusal must pick its reject option.
   async function onRequest(method, params, requestId) {
+    const response = await decideRequest(method, params, requestId)
+    if (!gateway || response?.outcome?.outcome !== 'cancelled') return response
+    const reject = params.options?.find((item) => item.kind === 'reject_once') || params.options?.find((item) => String(item.kind || '').startsWith('reject'))
+    return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : response
+  }
+
+  async function decideRequest(method, params, requestId) {
     if (method !== 'session/request_permission') throw Object.assign(new Error(`Unsupported ACP client method: ${method}`), { code: -32601 })
     const tool = hermesToolFor(params.toolCall || mapper?.tools.get(params.toolCallId) || {})
     const peerTool = thinkpoolPeerTool(tool.name)
@@ -230,6 +283,7 @@ export function startHermesSession({
       }, 30_000)
     } finally { inventoryProbe = null }
     const inventory = chunks.join('')
+    if (gateway) return gatewayInventory(inventory, required)
     const has = (name) => new RegExp(`(?:^|[^a-z0-9_])${name}(?:$|[^a-z0-9_])`, 'i').test(inventory)
     const mcpNames = [...inventory.matchAll(/\bmcp(?:__|_)[a-z0-9_]+/gi)].map((item) => item[0])
     const expectedMcpNames = new Set(expectedMcp.flatMap((name) => [`mcp__thinkpool__${name}`, `mcp_thinkpool_${name}`]))
@@ -247,6 +301,27 @@ export function startHermesSession({
       forbidden: [
         ...exact.allBuiltinTools.filter((name) => !allowedBuiltins.includes(name) && has(name)),
         ...unexpectedMcp,
+      ],
+    }
+  }
+
+  // 1.x lists the lane's MCP tools only after the first turn builds the agent, so
+  // before that the proof is that Hermes read our server's tool list. Tools the role
+  // may not use can still be listed; the hook refuses them.
+  function gatewayInventory(inventory, required) {
+    const listed = new Set(inventory.match(/[a-z][a-z0-9_]+/gi) || [])
+    const policy = hermesGatewayLanePolicy(effectivePolicyRole(), { mcpTools: required, cwd: activeCwd })
+    const mcp = [...listed].filter((name) => name.startsWith('mcp_'))
+    const own = mcp.map((name) => canonicalHermesToolName(name)).filter((name) => name.startsWith('mcp__thinkpool__'))
+    const missingMcp = own.length
+      ? policy.mcpTools.filter((name) => !own.includes(`mcp__thinkpool__${name}`))
+      : (required.length && !(mcpHttp?.toolListRequests > 0) ? policy.mcpTools : [])
+    return {
+      inventory,
+      missing: [...policy.requiredBuiltinTools.filter((name) => !listed.has(name)), ...missingMcp],
+      forbidden: [
+        ...['delegate_task', 'session_search'].filter((name) => listed.has(name)),
+        ...mcp.filter((name) => !canonicalHermesToolName(name).startsWith('mcp__thinkpool__')),
       ],
     }
   }
@@ -277,20 +352,30 @@ export function startHermesSession({
       // The bridge advertises Hermes only after this probe, but lazy lanes may
       // boot much later. Re-check immediately before every real ACP process so
       // a removed/changed delegation hook cannot ride a stale startup verdict.
-      if (command === HERMES_COMMAND && clientFactory === createAcpClient) {
+      gateway = null
+      if (resolveRuntime || (command === HERMES_COMMAND && clientFactory === createAcpClient)) {
         // A failed refresh keeps the installed guard, which the probe still checks.
-        try { refreshHermesCatastrophicGuard() } catch (error) { process.stderr.write(`  ◇ Hermes guard refresh failed: ${error?.message || error}\n`) }
-        const profile = probeHermesRuntime({ command, env: childEnv, strictBootstrap: true })
+        if (!resolveRuntime) try { refreshHermesCatastrophicGuard() } catch (error) { process.stderr.write(`  ◇ Hermes guard refresh failed: ${error?.message || error}\n`) }
+        const profile = resolveRuntime ? resolveRuntime({ env: childEnv }) : probeHermesRuntime({ command, env: childEnv, strictBootstrap: true })
         if (!profile.available) throw new Error(`Hermes profile safety check failed: ${profile.reason || 'runtime unavailable'}`)
+        if (profile.gateway) {
+          // The guard reads policies beside itself; both ends must mean one folder.
+          if (profile.guardPath !== hermesGuardPath({ env })) throw new Error('Hermes profile safety check failed: the installed lane guard belongs to another data folder')
+          gateway = profile
+          pruneHermesLanePolicies({ env })
+          try { trustHermesProjectSkills(activeCwd, profile.configPath) } catch (error) { process.stderr.write(`  ◇ Hermes project skills unavailable: ${error?.message || error}\n`) }
+        }
         // The executable is the installed venv Python, never the mutable
         // profile wrapper. HERMES_HOME is the probe-verified isolated profile.
-        launchCommand = profile.python
-        launchArgs = [profile.bootstrap]
-        childEnv = {
-          ...childEnv,
-          ...hermesProjectSkillEnv(activeCwd),
-          HERMES_HOME: profile.profile,
-          THINKPOOL_HERMES_ACP_POLICY: hermesPolicyEnv(effectivePolicyRole(), { mcpTools: effectiveMcpTools() }),
+        if (!gateway) {
+          launchCommand = profile.python
+          launchArgs = [profile.bootstrap]
+          childEnv = {
+            ...childEnv,
+            ...hermesProjectSkillEnv(activeCwd),
+            HERMES_HOME: profile.profile,
+            THINKPOOL_HERMES_ACP_POLICY: hermesPolicyEnv(effectivePolicyRole(), { mcpTools: effectiveMcpTools() }),
+          }
         }
       }
       let retired = false
@@ -317,12 +402,13 @@ export function startHermesSession({
             if (ended || crashed || retired) return
             crashed = true
             turnActive = false
+            withdrawLanePolicy()
             emit({ kind: 'error', message: `Hermes ACP closed unexpectedly: ${error?.message || error}`, recoverable: true })
           },
         })
         client.start()
         try {
-          initialized = await client.request('initialize', initializeParams, HERMES_INITIALIZE_TIMEOUT_MS)
+          initialized = await client.request('initialize', initializeParams, gateway ? HERMES_GATEWAY_START_TIMEOUT_MS : HERMES_INITIALIZE_TIMEOUT_MS)
           break
         } catch (error) {
           const retryable = !bootCancelled && attempt === 0 && /^initialize timed out\b/i.test(String(error?.message || error))
@@ -340,21 +426,23 @@ export function startHermesSession({
       const params = { cwd: path.resolve(activeCwd), mcpServers: mcpHttp ? [mcpDescriptor(mcpHttp.url)] : [] }
       mapper = new HermesEventMapper({ onEvent: emit, onTitle: onNativeTitle, sessionId, model: activeModel })
       let state
+      const openTimeout = gateway ? HERMES_GATEWAY_START_TIMEOUT_MS : 30_000
       if (sessionId) {
         if (!initialized?.agentCapabilities?.sessionCapabilities?.resume) {
           throw new Error(`Hermes session ${sessionId} cannot be resumed by this ACP release; no fresh session was substituted`)
         }
         try {
           resuming = true
-          state = await client.request('session/resume', { ...params, sessionId }, 30_000)
+          state = await client.request('session/resume', { ...params, sessionId }, openTimeout)
         }
         catch (error) {
           throw new Error(`Hermes session ${sessionId} is not available; no fresh session was substituted (${error?.message || error})`)
         }
         finally { resuming = false }
-      } else state = await client.request('session/new', params, 30_000)
+      } else state = await client.request('session/new', params, openTimeout)
       if (!sessionId) sessionId = state?.sessionId || null
       if (!sessionId) throw new Error('Hermes ACP did not return a session id')
+      if (gateway) publishLanePolicy()
       let toolProbe = await probeMcpTools()
       let missingMcpTools = toolProbe.missing
       // Hermes treats ACP-provided MCP registration as non-fatal. A transient
@@ -365,7 +453,7 @@ export function startHermesSession({
       if (missingMcpTools.length && initialized?.agentCapabilities?.sessionCapabilities?.resume) {
         try {
           resuming = true
-          state = await client.request('session/resume', { ...params, sessionId }, 30_000)
+          state = await client.request('session/resume', { ...params, sessionId }, openTimeout)
         } finally { resuming = false }
         toolProbe = await probeMcpTools()
         missingMcpTools = toolProbe.missing
@@ -375,19 +463,34 @@ export function startHermesSession({
         throw new Error(`Hermes thinkpool MCP readiness failed; ${details}`)
       }
       const serverModel = state?.models?.currentModelId || null
+      if (gateway) {
+        for (const id of [serverModel, requestedModel].filter(Boolean)) {
+          if (!id.toLowerCase().startsWith(gateway.modelPrefix)) throw new Error(`thinkpool Hermes requires the Nous Portal provider, not ${id}`)
+        }
+        state = { ...state, models: nousModels(state.models) }
+      }
       activeModel = requestedModel || serverModel || activeModel
       // A spawned Hermes worker may be pinned to an exact model from its parent's
       // ACP catalog. Acknowledge that model BEFORE publishing the initial system/
       // models events; otherwise the worker runs the requested model while the UI
       // and persisted resume record lie that it still uses the profile default.
       if (requestedModel) {
-        await client.request('session/set_model', { sessionId, modelId: activeModel })
+        await client.request('session/set_model', { sessionId, modelId: activeModel }, gateway ? 30_000 : undefined)
         await assertMcpReadiness()
       }
       // The bootstrap owns this config id and applies it to the process-local
       // agent.  Send it on new, resume and reconstructed sessions; it never
       // touches Hermes' shared profile/config.yaml.
-      if (activeEffort) await client.request('session/set_config_option', { sessionId, configId: HERMES_EFFORT_CONFIG_ID, value: activeEffort })
+      if (activeEffort) {
+        // 1.x offers only the levels the current model supports.
+        const offered = gateway ? (effortOption(state)?.options || []).map((item) => item.value) : null
+        if (!offered || offered.includes(activeEffort)) await applyEffort(activeEffort)
+        else {
+          const current = effortOption(state)?.currentValue
+          activeEffort = HERMES_EFFORT_LEVELS.has(current) ? current : null
+          emit({ kind: 'effort', level: activeEffort })
+        }
+      }
       const publishedModels = state?.models
         ? { ...state.models, currentModelId: activeModel }
         : activeModel ? { currentModelId: activeModel, availableModels: [] } : state?.models
@@ -409,6 +512,7 @@ export function startHermesSession({
       emit({ kind: 'capabilities', runtime: 'hermes', protocol: 'acp', protocolVersion: initialized?.protocolVersion, capabilities: initialized?.agentCapabilities || {}, models: modelList(state?.models), flow: command === HERMES_COMMAND && clientFactory === createAcpClient })
     })().catch(async (error) => {
       crashed = true
+      withdrawLanePolicy()
       client?.end()
       try { await mcpHttp?.close() } catch { /* startup cleanup */ }
       mcpHttp = null
@@ -442,6 +546,22 @@ export function startHermesSession({
     await boot()
   }
 
+  // 1.x /reset moves the agent to an internal id it never reports, which the lane
+  // policy could not follow. Open a new native session instead: same empty context.
+  async function startFreshGatewaySession() {
+    const oldSessionId = sessionId
+    await client.request('session/close', { sessionId: oldSessionId }, 15_000).catch(() => {})
+    withdrawLanePolicy()
+    retireClient()
+    client?.end()
+    client = null
+    mapper = null
+    sessionId = null
+    started = false
+    await boot()
+    mapper.push({ sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Conversation history cleared.' } } })
+  }
+
   function promptBlocks(text, options = {}, { promptIndex = 0, forceFull = false } = {}) {
     const rawText = String(text)
     // Hermes handles /steer, /queue, /compact and /reset only when the slash is
@@ -472,10 +592,19 @@ export function startHermesSession({
       throw error
     }
     if (abortedTurns.has(turnId)) return { stopReason: 'cancelled' }
-    const body = steering ? `/steer ${String(text)}` : String(text)
+    const plain = gateway ? gatewayText(text) : String(text)
+    const body = steering ? `/steer ${plain}` : plain
     let result
     try {
-      result = await client.request('session/prompt', {
+      if (gateway && !resolveRuntime) {
+        // A hook that lost its approval is skipped, not failed: check before running.
+        const { problem } = hermesGatewayGuardProblem({ configPath: gateway.configPath })
+        if (problem) throw new Error(`Hermes safety check failed: ${problem}`)
+      }
+      if (gateway && !steering && GATEWAY_RESET.test(body)) {
+        await startFreshGatewaySession()
+        result = { stopReason: 'end_turn' }
+      } else result = await client.request('session/prompt', {
         sessionId,
         prompt: promptBlocks(body, options, { promptIndex, forceFull }),
         messageId: randomUUID(),
@@ -506,7 +635,7 @@ export function startHermesSession({
         const requested = reasoning[1].toLowerCase()
         const confirmed = requested === 'reset'
           ? /Session reasoning reset to model default/i.test(mapper.text)
-          : new RegExp(`Session reasoning set to ${requested}`, 'i').test(mapper.text)
+          : new RegExp(`(?:Session reasoning set to |Reasoning effort set to \`)${requested}\\b`, 'i').test(mapper.text)
         if (confirmed) {
           activeEffort = requested === 'reset' ? null : requested
           emit({ kind: 'effort', level: activeEffort })
@@ -604,6 +733,7 @@ export function startHermesSession({
       if (ended || turnActive || queuedTurns.length || queueDrainPending || drainingQueuedTurns || modelSwitchPending || starting) return false
       const oldClient = client
       retireClient()
+      withdrawLanePolicy()
       client = null
       mapper = null
       started = false
@@ -642,6 +772,7 @@ export function startHermesSession({
         // might still be executing. A transport failure tears down the ACP
         // process and makes the lane honestly non-resumable until restart.
         crashed = true
+        withdrawLanePolicy()
         client?.end()
         emit({ kind: 'error', message: `Hermes cancellation delivery failed; ACP process stopped: ${error?.message || error}`, recoverable: true })
       })
@@ -656,7 +787,9 @@ export function startHermesSession({
       emit.cancel()
       queuedTurns.length = 0
       queueDrainPending = false
-      if (sessionId && client?.alive) void client.request('session/close', { sessionId }, 1500).catch(() => {}).finally(() => client?.end())
+      withdrawLanePolicy()
+      // 1.x stops the running turn as part of closing, which can take a few seconds.
+      if (sessionId && client?.alive) void client.request('session/close', { sessionId }, gateway ? 12_000 : 1500).catch(() => {}).finally(() => client?.end())
       else client?.end()
       void mcpHttp?.close().catch(() => {})
     },
@@ -664,7 +797,10 @@ export function startHermesSession({
       if (!nextModel || turnActive || modelSwitchPending) return false
       const requested = String(nextModel)
       modelSwitchPending = true
-      void boot().then(() => client.request('session/set_model', { sessionId, modelId: requested })).then(async () => {
+      void boot().then(() => {
+        if (gateway && !requested.toLowerCase().startsWith(gateway.modelPrefix)) throw new Error('thinkpool Hermes requires a Nous Portal model')
+        return client.request('session/set_model', { sessionId, modelId: requested }, gateway ? 30_000 : undefined)
+      }).then(async () => {
         // 0.18.2 reconstructs state.agent during set_model.  The bootstrap
         // re-registers its MCP; this independent zero-inference /tools check is
         // the transaction's acknowledgement boundary.
@@ -681,6 +817,21 @@ export function startHermesSession({
       if (turnActive || !HERMES_SUPPORTED_MODES.has(nextMode)) return false
       const priorMode = activeMode
       const changesPolicySchema = (priorMode === 'plan') !== (nextMode === 'plan')
+      if (changesPolicySchema && gateway && started) {
+        // The hook reads the lane policy on every call, so rewriting it switches the
+        // role at once; the native session and its process stay as they are.
+        activeMode = nextMode
+        void boot().then(async () => {
+          publishLanePolicy()
+          await client.request('session/set_mode', { sessionId, modeId: acpModeFor(nextMode) }, 30_000)
+          emit({ kind: 'mode', mode: activeMode })
+        }).catch((error) => {
+          activeMode = priorMode
+          try { publishLanePolicy() } catch { withdrawLanePolicy() }
+          emit({ kind: 'error', message: `Hermes mode switch failed: ${error?.message || error}`, recoverable: true })
+        })
+        return true
+      }
       if (changesPolicySchema) {
         // Plan is stronger than an approval preference: it removes terminal,
         // process, write, patch, browser, and execution schemas. ACP modes alone
@@ -714,7 +865,7 @@ export function startHermesSession({
     setEffort(nextEffort) {
       if (turnActive || !HERMES_EFFORT_LEVELS.has(nextEffort)) return false
       const requested = String(nextEffort)
-      void boot().then(() => client.request('session/set_config_option', { sessionId, configId: HERMES_EFFORT_CONFIG_ID, value: requested })).then(() => {
+      void boot().then(() => applyEffort(requested)).then(() => {
         activeEffort = requested
         emit({ kind: 'effort', level: activeEffort })
       }).catch((error) => emit({ kind: 'error', message: `Hermes reasoning change failed: ${error?.message || error}`, recoverable: true }))

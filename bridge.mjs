@@ -1359,7 +1359,7 @@ async function cleanupVoiceBriefWithRuntime(payload = {}) {
     )
     const attempts = []
     if (selectedRuntime?.runtime === 'codex') {
-      const model = selectedRuntime.model || readCodexDefaultModel()
+      const model = codexSpawnModelFor(selectedRuntime.model || readCodexDefaultModel(), hostCodexModels)
       attempts.push({
         runtime: 'codex',
         model,

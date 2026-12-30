@@ -198,6 +198,11 @@ npx thinkpool-pair@latest setup-hermes --clean
 `--clone` copies the active Hermes provider/configuration into the isolated
 profile. `--clean` creates the isolation boundary without copying credentials.
 
+Hermes 0.x and 1.x both work. After updating Hermes from 0.x to 1.x,
+run `npx thinkpool-pair@latest setup-hermes` once: 1.x runs its agent in a separate
+process, so the profile needs thinkpool's newer tool guard. Until then Hermes shows
+as unavailable.
+
 ## Direct single-room mode
 
 The account-wide launcher is the normal path. A direct room process is still
