@@ -104,21 +104,91 @@ function supersededRecovery(record, journal) {
 // nothing has run since. A message with no output after it keeps its warning. Claude only:
 // other runtimes can hold a queued message across another turn's result.
 const OUTPUT = new Set(['assistant', 'tool_result'])
+const UNSETTLED = new Set(['dispatching', 'dispatched', 'recovery_required'])
+const settle = (record, resolution) => { record.state = 'completed'; record.resolution = resolution; record.updatedAt = Date.now() }
+const ownText = (payload) => String(payload?.body ?? payload?.text ?? '').replace(/^\s*\[From:[^\]]*\]\s*/, '').trim()
 export function settleAnsweredCommands(records, log, runtime = 'claude') {
   if (runtime !== 'claude' || !Array.isArray(records) || !Array.isArray(log)) return 0
+  // Bridges up to 0.7.519 never marked /compact and /clear as done. Both are refused while
+  // a turn runs, so the first turn end after one is its own, whatever happened later.
+  let slashes = 0
+  for (const record of records) {
+    if (!UNSETTLED.has(record?.state) || !/^\/(?:compact|clear)\b/.test(ownText(record.payload))) continue
+    if (!log.some(e => e?.kind === 'result' && !e.recovered && Number(e.ts) >= Number(record.createdAt))) continue
+    settle(record, 'answered'); slashes++
+  }
+  return slashes + settleAnsweredTurns(records, log)
+}
+function settleAnsweredTurns(records, log) {
   const end = log.findLastIndex(e => e?.kind === 'result')
   if (end < 0 || log.slice(end + 1).some(e => e?.kind === 'you' || OUTPUT.has(e?.kind))) return 0
   let settled = 0
   for (const record of records) {
-    if (!['dispatching', 'dispatched', 'recovery_required'].includes(record?.state)) continue
+    if (!UNSETTLED.has(record?.state)) continue
     let from = log.findIndex(e => e?.kind === 'you' && e.cid === record.cid)
     if (from < 0) from = log.findIndex(e => Number(e?.ts) >= Number(record.createdAt))
     if (from < 0 || from > end) continue
     if (log[end].subtype !== 'aborted' && !log.slice(from, end).some(e => OUTPUT.has(e?.kind))) continue
-    record.state = 'completed'; record.resolution = 'answered'; record.updatedAt = Date.now()
+    settle(record, 'answered')
     settled++
   }
   return settled
+}
+
+// The restart cut a turn off, but the agent had already answered part of it: the message
+// arrived, and the lane can continue by itself instead of asking the person to resend.
+// The message that started the turn is proven by any answer after it. A message steered
+// into a running turn is not: the output that follows can belong to the model call already
+// in flight. It counts once a later model call answered (Claude only, others may queue it).
+const mainLane = e => e && (e.parentToolUseId == null)
+function startsTurn(log, index) {
+  for (let i = index - 1; i >= 0; i--) {
+    if (['result', 'error', 'propose', 'pool'].includes(log[i]?.kind)) return true
+    if (log[i]?.kind === 'you' || (OUTPUT.has(log[i]?.kind) && mainLane(log[i]))) return false
+  }
+  return true
+}
+function laterCallAnswered(events) {
+  let toolDone = false, toolCalls = 0
+  for (const e of events) {
+    if (e?.kind === 'result') { toolDone = true; toolCalls = 1; continue }
+    if (!OUTPUT.has(e?.kind) || !mainLane(e)) continue
+    if (e.kind === 'tool_result') { toolDone = true; continue }
+    if (!toolDone) continue
+    // Parallel tool calls of ONE model call can land after an early tool result. Text is
+    // always a new call; a tool call only counts the second time around.
+    if (!(e.blocks || []).every(b => b?.type === 'tool_use') || ++toolCalls > 1) return true
+    toolDone = false
+  }
+  return false
+}
+export function settleDeliveredCommands(records, log, runtime = 'claude') {
+  if (!Array.isArray(records) || !Array.isArray(log)) return 0
+  const open = records.filter(r => UNSETTLED.has(r?.state) && r.recoveryNotified !== true)
+    .sort((a, b) => Number(a.createdAt) - Number(b.createdAt))
+  let settled = 0
+  open.forEach((record, i) => {
+    const at = log.findIndex(e => e?.kind === 'you' && !e.recovered && e.cid === record.cid)
+    // A long turn can push its own message out of the bounded log.
+    if (at < 0 && !(Number(log[0]?.ts) > Number(record.createdAt))) return
+    const after = log.slice(at + 1)
+    const starter = i === 0 && at >= 0 && startsTurn(log, at)
+    const arrived = starter
+      ? after.some(e => e?.kind === 'assistant' && mainLane(e))
+      : runtime === 'claude' && laterCallAnswered(after)
+    if (!arrived) return
+    settle(record, 'interrupted'); settled++
+  })
+  return settled
+}
+
+/** What a person reads after a restart, naming the message it is about. */
+export function recoveryNotice(command) {
+  const line = ownText(command?.payload).split('\n').find(l => l.trim())?.trim() || ''
+  const what = line ? `“${line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line}”` : 'your last message'
+  return command?.recovery === 'safe_redelivery'
+    ? `The bridge restarted before the agent got ${what}. Send it again.`
+    : `The bridge restarted just as the agent was getting ${what}. Check whether it did this before you send it again.`
 }
 
 /** True when a restored journal still holds a command that needs explicit recovery. */

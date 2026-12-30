@@ -1,8 +1,11 @@
 // Runtime-specific bridge-restart recovery.
 //
-// Claude owns a long-lived input stream: its continue must wait for the init system
-// event proving that stream is consumed. Codex is one process per turn and has no idle
-// init event: sending the prompt IS what launches the resumed process.
+// Claude and Codex have no idle "ready" event: a resumed Claude process reports its init only
+// after the first message arrives (measured 2026-12-30 with a killed turn: 70 s without init,
+// then an answer 3 s after "continue"). Sending IS what wakes them, and their input queue
+// holds the message until the process reads it. ACP runtimes do report a ready session, so
+// their continue waits for that event.
+const wakesOnSend = (runtime) => !runtime || runtime === 'claude' || runtime === 'codex'
 
 export function sendInterruptedContinue(entry) {
   if (!entry) return false
@@ -11,9 +14,8 @@ export function sendInterruptedContinue(entry) {
   catch { return false }
 }
 
-// A text recap is the fallback when the native thread cannot be resumed. Claude
-// already has a live init event to trigger this; Codex does not -- sending the
-// recap is what starts its fresh exec process. Consume atomically, but restore it
+// A text recap is the fallback when the native thread cannot be resumed. Sending it is
+// what starts the fresh process. Consume atomically, but restore it
 // if delivery was refused so the next human turn can still prepend the context.
 export function dispatchPendingRecap(entry) {
   const recap = typeof entry?.pendingRecap === 'string' ? entry.pendingRecap : ''
@@ -32,9 +34,23 @@ export function dispatchPendingRecap(entry) {
   }
 }
 
+// Continue an interrupted turn by itself, but not forever: a turn that keeps taking the
+// bridge down (or restarts it) would loop. A message from a person starts the count again.
+export function autoContinueAllowed(log, max = 3) {
+  let restarts = 0
+  for (let i = (log?.length || 0) - 1; i >= 0; i--) {
+    const e = log[i]
+    if (e?.kind === 'you' && !e.recovered) break
+    if (e?.kind !== 'result') continue
+    if (!e.recovered) break
+    restarts++
+  }
+  return restarts < max
+}
+
 export function armInterruptedResume(entry) {
   if (!entry?.session) return 'unavailable'
-  if (entry.runtime === 'codex') return sendInterruptedContinue(entry) ? 'sent' : 'unavailable'
+  if (wakesOnSend(entry.runtime)) return sendInterruptedContinue(entry) ? 'sent' : 'unavailable'
   entry.pendingAutoResume = true
   return 'armed'
 }
@@ -44,7 +60,7 @@ export function recoverInterruptedTurn(entry, { resumable = false, recap = '' } 
   if (resumable) return armInterruptedResume(entry)
   if (!String(recap || '').trim()) return 'unavailable'
   entry.pendingRecap = String(recap)
-  if (entry.runtime === 'codex') return dispatchPendingRecap(entry) ? 'recap-sent' : 'unavailable'
+  if (wakesOnSend(entry.runtime)) return dispatchPendingRecap(entry) ? 'recap-sent' : 'unavailable'
   return 'recap-armed'
 }
 

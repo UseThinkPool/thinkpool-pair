@@ -604,7 +604,7 @@ export function planSideHandbackRestore(sideHandback, { restarted = false } = {}
   return {
     action: 'interrupt',
     notice: { kind: 'control', text: restarted ? SIDE_HANDOFF_INTERRUPTED_MESSAGE : SIDE_HANDOFF_INTERRUPTED_RESET_MESSAGE, by: sideHandback.by || null },
-    closingBoundary: { kind: 'result', subtype: 'aborted', recovered: true },
+    closingBoundary: { kind: 'result', subtype: 'aborted', recovered: true, continuing: false },
     clearRequest: true,
   }
 }

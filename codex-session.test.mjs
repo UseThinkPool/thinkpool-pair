@@ -639,11 +639,12 @@ test('bridge restart sends empty Codex rollouts through fresh-thread recap recov
   const start = src.indexOf('const resumable = shouldAttemptNativeResume(rec')
   assert.ok(start >= 0)
   // Window sized to the restore block; it grew past 7500 chars when the restore
-  // call learned repoRoot (2026-09-30). The order assertions below are the contract.
-  const restore = src.slice(start, start + 8500)
+  // call learned repoRoot (2026-09-30), and again for willContinue (2026-12-30). The
+  // order assertions below are the contract.
+  const restore = src.slice(start, start + 9500)
   assert.match(restore, /shouldAttemptNativeResume\(rec, \{ canResume, codexThreadCanResume \}\)/)
   assert.match(restore, /resume: resumable \? rec\.sessionId : undefined/)
-  assert.match(restore, /re && wasInterrupted/)
+  assert.match(restore, /re && willContinue/)
   assert.match(restore, /re\.pendingInterruptedRecovery = \{ resumable, recap: recoveryRecap \}/)
   const queued = restore.indexOf('re.pendingInterruptedRecovery')
   const ready = restore.indexOf("process.send({ t: 'room-ready'")

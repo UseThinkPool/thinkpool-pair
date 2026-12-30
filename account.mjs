@@ -15,7 +15,7 @@ import { createClient } from '@supabase/supabase-js'
 import os from 'node:os'
 import { saveAuth, loadAuth, hasSavedAccountLogin, loadDirs, bindDir, loadServed, rememberServed, loadDefaultDir, saveDefaultDir, claudeRecentProjectDir } from './auth-store.mjs'
 import { describeUpdateStatus, isSafeToRestart, updateRecentlyFailed } from './update-gate.mjs'
-import { makeThrottledTrack, presenceRecoveryEligible, presenceRespawnAllowed, presenceSelfEchoObservation, recoveryBackoffMs, reducePresenceChannelEvidence, subscribeWithoutStartupDeadlock } from './presence.mjs'
+import { makeThrottledTrack, presenceRecoveryEligible, presenceRespawnAllowed, presenceRespawnHeld, presenceSelfEchoObservation, recoveryBackoffMs, reducePresenceChannelEvidence, subscribeWithoutStartupDeadlock } from './presence.mjs'
 import { publicKeyB64, announceProviders, listProviders, addProvider, addProviderModel, removeProvider, unseal } from './providers.mjs'
 import { supervisorServes, supervisorRoomsToStop } from './serve-consent.mjs'
 import { resolveServeDir } from './serve-dir.mjs'
@@ -32,7 +32,7 @@ import { PAIR_CLI, pairCli } from './command-guidance.mjs'
 import { syncRealtimeAuth } from './design-edit.mjs'
 import { publicAccountPresence } from './account-presence.mjs'
 import { crossRotationLock } from './rotation-lock.mjs'
-import { createRoomSupabaseClient } from './realtime-auth.mjs'
+import { createRoomSupabaseClient, recycleRealtime } from './realtime-auth.mjs'
 import { loadOrCreateBridgeId, bridgeLabel } from './bridge-identity.mjs'
 
 const VERSION = (() => { try { return JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version } catch { return null } })()
@@ -1577,8 +1577,11 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
   //                   resume from the session-store (the same invisible bounce the dashboard
   //                   Restart button already relies on). Guarded: never while stopping, only
   //                   while claimHeld (a standby bridge doesn't track).
-  const presenceWatch = setInterval(() => {
-    if (stopping) return
+  //                   Held while an agent is mid-turn (presenceRespawnHeld), recycling meanwhile.
+  let presenceRespawnCheck = false
+  let presenceHeldRecycleAt = 0
+  const presenceWatch = setInterval(async () => {
+    if (stopping || presenceRespawnCheck) return
     const now = Date.now()
     const recoveryEligible = presenceRecoveryEligible({ claimHeld, lastClaimOkAt, now })
     let present = false
@@ -1601,8 +1604,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
       if (presenceRecycledForMissing === selfEchoMissingSince) return   // already recycled this episode — wait out the respawn window
       presenceRecycledForMissing = selfEchoMissingSince
       console.log(`presence_watchdog sup=${SUP_ID} action=recycle missing_ms=${now - selfEchoMissingSince} track=${lastTrackStatus} — full realtime disconnect+reconnect`)
-      try { sb.realtime?.disconnect?.() } catch { /* noop */ }
-      try { sb.realtime?.connect?.() } catch { /* noop */ }
+      await recycleRealtime(sb)
       try { pushPresence() } catch { /* re-announced on the next SUBSCRIBED too */ }
     } else if (verdict === 'respawn') {
       if (!presenceRespawnAllowed({ history: readPresenceRespawns(), now })) {
@@ -1612,6 +1614,19 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
         console.log(`presence_watchdog sup=${SUP_ID} action=hold missing_ms=${now - selfEchoMissingSince} track=${lastTrackStatus} — recent respawn didn't help; staying up and recycling in-process`)
         selfEchoMissingSince = now
         presenceRecycledForMissing = 0
+        return
+      }
+      const missingSince = selfEchoMissingSince
+      presenceRespawnCheck = true
+      let agentActive = false
+      try { agentActive = !(await confirmChildrenBetweenTurns()) } finally { presenceRespawnCheck = false }
+      if (stopping) return
+      if (presenceRespawnHeld({ missingMs: now - missingSince, agentActive })) {
+        if (now - presenceHeldRecycleAt < 60_000) return
+        presenceHeldRecycleAt = now
+        console.log(`presence_watchdog sup=${SUP_ID} action=hold-active missing_ms=${now - missingSince} track=${lastTrackStatus} — an agent is working; recycling in-process instead of respawning`)
+        await recycleRealtime(sb)
+        try { pushPresence() } catch { /* re-announced on the next SUBSCRIBED too */ }
         return
       }
       recordPresenceRespawn(now)

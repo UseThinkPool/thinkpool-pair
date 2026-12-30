@@ -6,7 +6,7 @@
  */
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { acceptDurableCommand, beginCommandDispatch, completeCommand, recoverableCommands, settleAnsweredCommands, transitionCommand } from './durable-command-journal.mjs'
+import { acceptDurableCommand, beginCommandDispatch, completeCommand, recoverableCommands, recoveryNotice, settleAnsweredCommands, settleDeliveredCommands, transitionCommand } from './durable-command-journal.mjs'
 
 let onInput = async function* () {}
 let starts = 0
@@ -155,4 +155,54 @@ test('restore settles messages the log shows were answered, and keeps the uncert
   assert.deepEqual(run([rec('b')], [you('a'), out, end, you('b')]), ['dispatched'], 'sent after the last finished turn')
   assert.deepEqual(run([rec('a', 'received')], [you('a'), out, end]), ['received'], 'never handed to the agent')
   assert.deepEqual(run([rec('a')], [you('a'), out, end], 'hermes'), ['dispatched'], 'other runtimes queue differently')
+})
+
+test('a finished /compact or /clear never warns, even when a later turn was cut off', () => {
+  const run = (text, log) => {
+    const records = [{ cid: 'c', state: 'dispatched', payload: { text }, createdAt: 5 }]
+    settleAnsweredCommands(records, log, 'claude'); return records[0].state
+  }
+  const end = { kind: 'result', subtype: 'success', ts: 9 }
+  const cutOff = [{ kind: 'compaction', ts: 8 }, end, { kind: 'you', cid: 'x', ts: 10 }, { kind: 'assistant', ts: 11 }]
+  assert.equal(run('/compact', cutOff), 'completed')
+  assert.equal(run('[From: Maks] /clear', cutOff), 'completed')
+  assert.equal(run('/compact', [{ ...end, ts: 4 }]), 'dispatched', 'an earlier turn end is not its own')
+  assert.equal(run('/compact', [{ ...end, recovered: true }]), 'dispatched', 'the restart closer proves nothing')
+  assert.equal(run('compact this', cutOff), 'dispatched')
+})
+
+test('a turn cut off after the agent answered is delivered; a message that may not have arrived is not', () => {
+  const rec = (cid, createdAt = 1, extra = {}) => ({ cid, state: 'dispatched', payload: { text: cid }, createdAt, ...extra })
+  const you = (cid, ts = 2) => ({ kind: 'you', cid, ts })
+  const say = { kind: 'assistant', ts: 3, blocks: [{ type: 'text', text: 'hi' }] }
+  const call = { kind: 'assistant', ts: 3, blocks: [{ type: 'tool_use' }] }
+  const done = { kind: 'tool_result', ts: 3 }, end = { kind: 'result', subtype: 'success', ts: 4 }
+  const sub = (e) => ({ ...e, parentToolUseId: 'agent' })
+  const run = (records, log, runtime = 'claude') => { settleDeliveredCommands(records, log, runtime); return records.map((r) => r.state) }
+
+  assert.deepEqual(run([rec('a')], [you('a'), call, done]), ['completed'])
+  assert.deepEqual(run([rec('a')], [you('a'), call], 'codex'), ['completed'], 'any runtime: the answer to the message that started the turn')
+  assert.deepEqual(run([rec('a')], [you('a')]), ['dispatched'], 'no answer yet')
+  assert.deepEqual(run([rec('a', 1, { recoveryNotified: true })], [you('a'), say]), ['dispatched'], 'the person was already told')
+  assert.deepEqual(run([rec('a', 1, { state: 'received' })], [you('a'), say]), ['received'], 'never handed over')
+
+  // Steered into a running turn.
+  assert.deepEqual(run([rec('a'), rec('b', 2)], [you('a'), call, you('b'), say]), ['completed', 'dispatched'], 'could be the call already in flight')
+  assert.deepEqual(run([rec('a'), rec('b', 2)], [you('a'), call, you('b'), done, call]), ['completed', 'dispatched'], 'could be a parallel tool call')
+  assert.deepEqual(run([rec('a'), rec('b', 2)], [you('a'), call, you('b'), done, say]), ['completed', 'completed'])
+  assert.deepEqual(run([rec('a'), rec('b', 2)], [you('a'), call, you('b'), done, call, done, call]), ['completed', 'completed'])
+  assert.deepEqual(run([rec('a'), rec('b', 2)], [you('a'), call, you('b'), sub(done), sub(say)]), ['completed', 'dispatched'], 'a subagent is not the lane')
+  assert.deepEqual(run([rec('a'), rec('b', 2)], [you('a'), call, you('b'), done, say], 'hermes'), ['completed', 'dispatched'], 'others may have queued it')
+  assert.deepEqual(run([rec('b', 2)], [you('a'), say, you('b'), end, say]), ['completed'], 'its own turn started after the previous one ended')
+
+  // A long turn pushed its own message out of the bounded log.
+  assert.deepEqual(run([rec('a', 1)], [done, say, call]), ['completed'])
+  assert.deepEqual(run([rec('a', 9)], [done, say, call]), ['dispatched'], 'the log is older than the message')
+})
+
+test('the restart notice names the message', () => {
+  const cut = recoveryNotice({ recovery: 'dispatch_uncertain', payload: { text: '[From: Maks · sent 14:26] Yes to all\n\nmore' } })
+  assert.match(cut, /“Yes to all”/); assert.match(cut, /before you send it again/)
+  assert.match(recoveryNotice({ recovery: 'safe_redelivery', payload: { body: 'x'.repeat(200) } }), /“x{79}…”\. Send it again\./)
+  assert.match(recoveryNotice({ recovery: 'dispatch_uncertain', payload: {} }), /your last message/)
 })

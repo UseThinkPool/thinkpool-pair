@@ -168,7 +168,7 @@ test('W10 — bridge restart wires idle non-resumable history into the one-shot 
   const restore = bridgeSource.slice(restoreStart, restoreStart + 7000)
   assert.match(restore, /const idleRestoreCarry = resolveIdleRestoreCarry\(\{/)
   assert.match(restore, /carryRecap: rec\.carryRecap,[\s\S]*resumable,[\s\S]*interrupted: wasInterrupted,[\s\S]*flowSessionId: rec\.flowSessionId,[\s\S]*log: rec\.log \|\| \[\]/)
-  assert.match(restore, /carryRecap: journalRecovery \? null : \(wasInterrupted \? recoveryRecap : idleRestoreCarry\)/)
+  assert.match(restore, /carryRecap: journalRecovery \? null : \(wasInterrupted \? \(resumable \? null : recoveryRecap\) : idleRestoreCarry\)/)
 })
 
 test('W11 — bridge assigns factual framing to switch, restore, and interrupted paths', () => {

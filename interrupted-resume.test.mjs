@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { startCodexSession } from './codex-session.mjs'
-import { armInterruptedResume, dispatchPendingRecap, isMissingResumeError, recoverInterruptedTurn, recoverMissingResumeOnce, sendInterruptedContinue, shouldAttemptNativeResume, supersedeInterruptedResume } from './interrupted-resume.mjs'
+import { armInterruptedResume, autoContinueAllowed, dispatchPendingRecap, isMissingResumeError, recoverInterruptedTurn, recoverMissingResumeOnce, sendInterruptedContinue, shouldAttemptNativeResume, supersedeInterruptedResume } from './interrupted-resume.mjs'
 
 const stub = (runtime, result = true) => {
   const sent = []
@@ -17,8 +17,15 @@ test('Codex resumes immediately because it has no idle init event', () => {
   assert.equal(entry.pendingAutoResume, false)
 })
 
-test('Claude waits for its init event before sending continue', () => {
+test('Claude continues at once: a resumed process reports init only after its first message', () => {
   const entry = stub('claude')
+  assert.equal(armInterruptedResume(entry), 'sent')
+  assert.deepEqual(entry.sent, ['continue'])
+  assert.equal(entry.pendingAutoResume, false)
+})
+
+test('an ACP runtime waits for its ready event before sending continue', () => {
+  const entry = stub('hermes')
   assert.equal(armInterruptedResume(entry), 'armed')
   assert.deepEqual(entry.sent, [])
   assert.equal(entry.pendingAutoResume, true)
@@ -28,7 +35,7 @@ test('Claude waits for its init event before sending continue', () => {
 })
 
 test('a real human turn cancels a pending auto-resume exactly once', () => {
-  const entry = stub('claude')
+  const entry = stub('hermes')
   armInterruptedResume(entry)
   assert.equal(supersedeInterruptedResume(entry), true)
   assert.equal(supersedeInterruptedResume(entry), false)
@@ -69,12 +76,26 @@ test('resumable interrupted Flow roles continue exactly once', () => {
   }
 })
 
-test('Claude stale recovery remains armed until system init', () => {
-  const entry = { ...stub('claude'), flush() {} }
-  assert.equal(recoverInterruptedTurn(entry, { recap: 'durable recap' }), 'recap-armed')
-  assert.deepEqual(entry.sent, [])
-  assert.equal(dispatchPendingRecap(entry), true)
-  assert.deepEqual(entry.sent, ['durable recap'])
+test('Claude stale recovery sends its recap at once; an ACP runtime waits', () => {
+  const claude = { ...stub('claude'), flush() {} }
+  assert.equal(recoverInterruptedTurn(claude, { recap: 'durable recap' }), 'recap-sent')
+  assert.deepEqual(claude.sent, ['durable recap'])
+  assert.equal(claude.pendingRecap, null)
+  const acp = { ...stub('hermes'), flush() {} }
+  assert.equal(recoverInterruptedTurn(acp, { recap: 'durable recap' }), 'recap-armed')
+  assert.deepEqual(acp.sent, [])
+  assert.equal(acp.pendingRecap, 'durable recap')
+})
+
+test('a turn that keeps restarting the bridge stops continuing by itself', () => {
+  const cut = { kind: 'result', subtype: 'aborted', recovered: true }, work = { kind: 'assistant' }
+  const asked = { kind: 'you', cid: 'a' }
+  assert.equal(autoContinueAllowed([asked, work]), true)
+  assert.equal(autoContinueAllowed([asked, work, cut, work, cut, work]), true)
+  assert.equal(autoContinueAllowed([asked, work, cut, work, cut, work, cut, work]), false)
+  assert.equal(autoContinueAllowed([asked, cut, cut, cut, { kind: 'you', recovered: true }, work]), false, 'a restored copy is not a new message')
+  assert.equal(autoContinueAllowed([asked, cut, cut, cut, { kind: 'you', cid: 'b' }, work]), true)
+  assert.equal(autoContinueAllowed([asked, cut, cut, cut, work, { kind: 'result', subtype: 'success' }, work]), true)
 })
 
 test('failed recap delivery stays pending for the human turn', () => {

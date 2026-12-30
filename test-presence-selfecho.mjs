@@ -29,7 +29,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-selfecho-'))
 process.env.HOME = TMP
 process.env.USERPROFILE = TMP
 
-const { presenceRecoveryEligible, presenceRespawnAllowed, presenceSelfEchoObservation, presenceSelfEchoVerdict, recoveryBackoffMs, reducePresenceChannelEvidence, subscribeWithoutStartupDeadlock } = await import('./presence.mjs')
+const { presenceRecoveryEligible, presenceRespawnAllowed, presenceRespawnHeld, presenceSelfEchoObservation, presenceSelfEchoVerdict, recoveryBackoffMs, reducePresenceChannelEvidence, subscribeWithoutStartupDeadlock } = await import('./presence.mjs')
 
 let failures = 0
 const ok = (cond, label) => { console.log(`${cond ? '✓' : '✗'} ${label}`); if (!cond) failures++ }
@@ -159,6 +159,17 @@ ok(recoveryBackoffMs(0) === 20_000 && recoveryBackoffMs(1) === 40_000 &&
   const hist = []; let exits = 0
   for (let t = T; t < T + 60 * MIN; t += 150_000) if (presenceRespawnAllowed({ history: hist, now: t })) { hist.push(t); exits++ }
   ok(exits === 3, `SE13g an hour of back-to-back respawn verdicts exits ${exits}× (≤3, one per window), not 24×`)
+}
+
+// ── SE14: a running agent holds the respawn, for a bounded time (2026-12-30) ──
+{
+  const MIN = 60_000
+  ok(presenceRespawnHeld({ missingMs: 150_000, agentActive: true }) === true, 'SE14a a respawn waits while an agent works')
+  ok(presenceRespawnHeld({ missingMs: 150_000, agentActive: false }) === false, 'SE14b idle rooms respawn as before')
+  ok(presenceRespawnHeld({ missingMs: 30 * MIN, agentActive: true }) === false, 'SE14c the hold ends after 30 minutes')
+  const src = fs.readFileSync(new URL('./account.mjs', import.meta.url), 'utf8')
+  const respawn = src.slice(src.indexOf("verdict === 'respawn'"), src.indexOf("presenceWatch.unref"))
+  ok(respawn.indexOf('presenceRespawnHeld(') > 0 && respawn.indexOf('presenceRespawnHeld(') < respawn.indexOf('process.exit(1)'), 'SE14d the supervisor asks before it exits')
 }
 
 try { fs.rmSync(TMP, { recursive: true, force: true }) } catch { /* noop */ }

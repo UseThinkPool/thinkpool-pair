@@ -168,6 +168,14 @@ export function presenceRespawnAllowed({ history, now, windowMs = 20 * 60_000, m
   return recent.length < max
 }
 
+// A respawn takes every room down with it, including any agent in the middle of a turn. The
+// rooms own their own connections and usually still work, so a missing account presence is
+// not worth a killed turn: keep recycling the socket while an agent works, for at most
+// `activeMaxMs` (2026-12-30: a respawn after 150 s cut off a running turn).
+export function presenceRespawnHeld({ missingMs, agentActive, activeMaxMs = 30 * 60_000 }) {
+  return agentActive === true && missingMs < activeMaxMs
+}
+
 // Turn the supervisor's raw account-channel observation into the state consumed by
 // presenceSelfEchoVerdict. A successful SUBSCRIBED callback is enough to start a
 // bounded startup grace period even when Supabase never sends the first presence

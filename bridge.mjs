@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
-import { createRoomSupabaseClient } from './realtime-auth.mjs'
+import { createRoomSupabaseClient, recycleRealtime } from './realtime-auth.mjs'
 import { serveDecision, fetchServeRow, refusalMessage, gateFailAction } from './serve-consent.mjs'
 import { reapTerminalRow as _reapTerminalRow } from './reap-terminal.mjs'
 import { reconcileTerminalRows as _reconcileTerminalRows } from './terminal-row-reconcile.mjs'
@@ -156,7 +156,7 @@ import { boundStructuredLog, STRUCTURED_LOG_BYTE_CAP } from './event-bounds.mjs'
 import { CONVERSATION_INCLUDES, conversationIncludesFor, formatPeek, isSelfAlias, PEEK, readConversationHistory, readTerminalTurnBudgetDecision, siblingsOf, resolveSibling, crossPostDecision, CROSSPOST, spawnDecision, SPAWN, CROSSROOM, CROSSROOM_BUS, formatPairRoster, crossRoomPostDecision, formatRoomNow, formatClosableHint, closeLaneDecision, laneBusyOf, laneStatusOf, settleLaneBusy, settleLaneControl, nativeClaudeFallbackHint, buildDispatchPreview, authorizeDirectDispatch, activeWorkerCapacityDecision, machineCapacityDecision, countActiveDispatchedWorkers, countMachineRuntimeLanes, maxSpawnedFor } from './cross-terminal.mjs'
 import { SHARED_ROOMS_ONLY_NOTE } from './pair-bus.mjs'
 import { createStandalonePairResponder, standalonePairIdentity } from './direct-pair-room.mjs'
-import { dispatchPendingRecap, recoverInterruptedTurn, recoverMissingResumeOnce, sendInterruptedContinue, shouldAttemptNativeResume, supersedeInterruptedResume } from './interrupted-resume.mjs'
+import { autoContinueAllowed, dispatchPendingRecap, recoverInterruptedTurn, recoverMissingResumeOnce, sendInterruptedContinue, shouldAttemptNativeResume, supersedeInterruptedResume } from './interrupted-resume.mjs'
 import { supersedeDispatchLease } from './dispatch-lease.mjs'
 import { awaitingAnswer, backgroundWorkHolds, realtimeRecoveryDecision, turnInFlight } from './update-gate.mjs'
 import { saveSession, flushSession, deleteSession, loadAll, loadArchived, canResume, loadPtyId, savePtyId, loadNames, saveNames, appendDurableEvents, seedDurableEvents, readDurablePage, readDurableOldestSeq, searchDurableSessionEventsAsync, hasDurableArchive, safeTerminalId, servesHistoryPage, acknowledgePendingScheduledOutcome, commitRecordedScheduledOutcome, deletePendingScheduledOutcome, loadPendingScheduledOutcome, loadPendingScheduledOutcomes, savePendingScheduledOutcome } from './session-store.mjs'
@@ -165,7 +165,7 @@ import { createLatestReplayPump, replayChunkRanges, replayViewerKey, requestedRe
 import { createEventDeliveryQueue } from './event-delivery-queue.mjs'
 import { makeRoutedRealtimeFrame, realtimeWireBytes, sendAbortableReplayFrame } from './transport-frame.mjs'
 import { createTurnAdmissionQueue } from './turn-admission.mjs'
-import { acceptDurableCommand, beginCommandDispatch, completeCommand, takeCommandResult, hasPendingCommandRecovery, recoverableCommands, settleAnsweredCommands, unnotifiedRecoveryCommands, restoreCommandJournal, transitionCommand, recordSteerSample, steerLatencyReport } from './durable-command-journal.mjs'
+import { acceptDurableCommand, beginCommandDispatch, completeCommand, takeCommandResult, hasPendingCommandRecovery, recoverableCommands, recoveryNotice, settleAnsweredCommands, settleDeliveredCommands, unnotifiedRecoveryCommands, restoreCommandJournal, transitionCommand, recordSteerSample, steerLatencyReport } from './durable-command-journal.mjs'
 import { createSharedControlSubscription } from './host-control-channels.mjs'
 import { createRecoveryDiagnosticsReceiver } from './recovery-diagnostics.mjs'
 import { buildLaneWorkSnapshot, readLaneWorkGit, workerCompletionGitFacts } from './lane-work-snapshot.mjs'
@@ -3685,7 +3685,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
   // instead of stuck "thinking" (see restoredTurnOpen). Idempotent: the closer is
   // persisted, so a later resume sees a closed turn and no-ops.
   if (entry.log.length && restoredTurnOpen(entry.log)) {
-    const closer = { kind: 'result', subtype: 'aborted', recovered: true }
+    const closer = { kind: 'result', subtype: 'aborted', recovered: true, continuing: recoveringInterruptedTurn === true }
     stampEvent(closer)
     pushLog(entry, closer)
     process.stderr.write(`\n  ◆ closed an interrupted turn on resume (${id.slice(0, 8)}) — restored idle.\n`)
@@ -3745,9 +3745,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       }
       pushLog(entry, {
         kind: 'error',
-        message: command.recovery === 'safe_redelivery'
-          ? 'A received turn was preserved before dispatch. Resend it to continue.'
-          : 'A turn may have reached the agent before restart. Its payload is retained; resend only if you confirm it did not run.',
+        message: recoveryNotice(command),
         recoverable: true,
         commandCid: command.cid,
       })
@@ -5508,10 +5506,9 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       // The init system event carries the session's slash command list. Stash it
       // on the entry so the ANNOUNCE can hand it to clients that connect/reload
       // AFTER init (the one-time code-event would miss them), then re-announce.
-      // Auto-resume trigger (Max, 2026-07-02): the init `system` event means the SDK session
-      // is LIVE (input stream now consumed). A restored mid-turn plain terminal flagged for
-      // resume gets its single "continue" HERE — not on a blind timer that raced the ~40s
-      // resume and dropped the turn into a dead input stream. Fires exactly once.
+      // Auto-resume trigger for ACP runtimes: their `system` event means the session is ready,
+      // so a restored mid-turn terminal gets its single "continue" here. Claude and Codex are
+      // woken by the message itself (interrupted-resume.mjs). Fires exactly once.
       if (evt.kind === 'system' && entry.pendingAutoResume) {
         if (sendInterruptedContinue(entry)) process.stderr.write(`\n  ◆ auto-resumed interrupted turn (${id.slice(0, 8)}) — sent continue.\n`)
       }
@@ -7220,7 +7217,7 @@ channel
         const hostAdmission = await admitRuntimeTurn()
         if (!hostAdmission) return
         beginJournalDispatch()
-        const accepted = s.session.sendTurn(text)
+        const accepted = s.session.sendTurn(text, turnCid ? { commandCid: turnCid } : undefined)
         if (accepted === false) {
           finishJournalDispatch()
           releaseRejectedColdStart(s, hostAdmission)
@@ -7299,7 +7296,7 @@ channel
       s.compactBy = payload.by
       bcast('code-event', { term: payload.term, evt: { kind: 'compact', status: 'start', ts: s.compactingAt } })
       beginJournalDispatch()
-      const accepted = s.session.sendTurn(text)
+      const accepted = s.session.sendTurn(text, turnCid ? { commandCid: turnCid } : undefined)
       if (accepted === false) {
         finishJournalDispatch()
         releaseRejectedColdStart(s, hostAdmission)
@@ -7766,6 +7763,7 @@ channel
             // A notified record settled by a later completed turn is history, not recovery:
             // treating it as live suppressed this restore's recap carry forever.
             settleAnsweredCommands(rec.commandJournal, rec.log, rec.runtime || 'claude')
+            if (turnOpenAtRestore) settleDeliveredCommands(rec.commandJournal, rec.log, rec.runtime || 'claude')
             const journalRecovery = hasPendingCommandRecovery(rec.commandJournal)
             const restoreRuntime = rec.runtime || 'claude'
             const restoreModels = restoreRuntime === 'hermes'
@@ -7773,7 +7771,7 @@ channel
               : restoreRuntime === 'antigravity'
                 ? (Array.isArray(rec.models) && rec.models.length ? rec.models : hostAntigravityModels)
                 : rec.models
-            const deferRestore = journalRecovery || (!rec.flowSessionId && (!wasInterrupted || sideHandbackPending))
+            const deferRestore = journalRecovery || (!rec.flowSessionId && (!wasInterrupted || !autoContinueAllowed(rec.log) || sideHandbackPending))
             const startsImmediately = !shouldDeferStructuredRuntime({
               runtime: restoreRuntime,
               defer: deferRestore,
@@ -7798,6 +7796,9 @@ channel
             const recoveryRecap = wasInterrupted
               ? buildRecapFromLog(rec.log || [], RECAP_CAP, { reason: 'interrupted' })
               : ''
+            // The transcript says "Continuing shortly" only when this restore will do it.
+            const willContinue = wasInterrupted && !journalRecovery && autoContinueAllowed(rec.log)
+              && (resumable || !!recoveryRecap.trim())
             const idleRestoreCarry = resolveIdleRestoreCarry({
               carryRecap: rec.carryRecap,
               resumable,
@@ -7808,17 +7809,18 @@ channel
             // FL-M6 — restore the flow context (id/role/cwd) so an in-flight flow survives a
             // bridge restart: the conductor keeps its subagent-block + plan interception, and
             // lanes keep their worktree cwd + the ability to mark done.
-            openStructured({ id: rec.id, runtime: restoreRuntime, model: rec.model || undefined, models: rec.models, serviceTier: rec.serviceTier, effort: rec.effort, provider: rec.runtime === 'claude' ? rec.provider || undefined : undefined, resume: resumable ? rec.sessionId : undefined, log: rec.log, commands: rec.commands, mode: rec.mode, spawnedBy: rec.spawnedBy, spawnDepth: rec.spawnDepth, cascadeRole: rec.cascadeRole, cascade: rec.cascade, workerSettled: rec.workerSettled, hop: rec.hop, sideParent: rec.sideParent, sideTask: rec.sideTask, branchLineage: rec.branchLineage, scheduleRunId: rec.scheduleRunId, scheduleDeadlineAt: rec.scheduleDeadlineAt, scheduleOutcomeRecorded: rec.scheduleOutcomeRecorded, scheduleAdmissionLease: rec.scheduleAdmissionLease, pendingSideContexts: rec.pendingSideContexts, sideContextsInFlight: rec.sideContextsInFlight, sideContextsInFlightPreface: rec.sideContextsInFlightPreface, sideContextsHold: rec.sideContextsHold === true, workersApproved: rec.workersApproved === true, recoveringInterruptedTurn: wasInterrupted, sideHandback: rec.sideHandback, sideHandbackRestart: true, pendingWorkerCompletions: rec.pendingWorkerCompletions, workerCompletionsInFlight: rec.workerCompletionsInFlight, sliceType: rec.sliceType, flowSessionId: rec.flowSessionId, flowTaskKey: rec.flowTaskKey, flowTaskContract: rec.flowTaskContract, flowRole: rec.flowRole, flowReviewTarget: rec.flowReviewTarget, flowReviewTargets: rec.flowReviewTargets, flowReviewSnapshots: rec.flowReviewSnapshots, flowReviewRound: rec.flowReviewRound, flowReviewConclusion: rec.flowReviewConclusion, dispatchBaseSha: rec.dispatchBaseSha, revertTarget: rec.revertTarget, cwd: rec.cwd, managedWorktree: rec.managedWorktree, repoRoot: rec.repoRoot || undefined, rolePrompt: rec.rolePrompt, reviewSliceRoots: rec.reviewSliceRoots, openedAt: rec.openedAt, lastUsage: rec.lastUsage, receivedTurnCids: rec.receivedTurnCids, commandJournal: rec.commandJournal, mcpFlight: rec.mcpFlight, carryCheckpoint: rec.carryCheckpoint,
+            openStructured({ id: rec.id, runtime: restoreRuntime, model: rec.model || undefined, models: rec.models, serviceTier: rec.serviceTier, effort: rec.effort, provider: rec.runtime === 'claude' ? rec.provider || undefined : undefined, resume: resumable ? rec.sessionId : undefined, log: rec.log, commands: rec.commands, mode: rec.mode, spawnedBy: rec.spawnedBy, spawnDepth: rec.spawnDepth, cascadeRole: rec.cascadeRole, cascade: rec.cascade, workerSettled: rec.workerSettled, hop: rec.hop, sideParent: rec.sideParent, sideTask: rec.sideTask, branchLineage: rec.branchLineage, scheduleRunId: rec.scheduleRunId, scheduleDeadlineAt: rec.scheduleDeadlineAt, scheduleOutcomeRecorded: rec.scheduleOutcomeRecorded, scheduleAdmissionLease: rec.scheduleAdmissionLease, pendingSideContexts: rec.pendingSideContexts, sideContextsInFlight: rec.sideContextsInFlight, sideContextsInFlightPreface: rec.sideContextsInFlightPreface, sideContextsHold: rec.sideContextsHold === true, workersApproved: rec.workersApproved === true, recoveringInterruptedTurn: willContinue, sideHandback: rec.sideHandback, sideHandbackRestart: true, pendingWorkerCompletions: rec.pendingWorkerCompletions, workerCompletionsInFlight: rec.workerCompletionsInFlight, sliceType: rec.sliceType, flowSessionId: rec.flowSessionId, flowTaskKey: rec.flowTaskKey, flowTaskContract: rec.flowTaskContract, flowRole: rec.flowRole, flowReviewTarget: rec.flowReviewTarget, flowReviewTargets: rec.flowReviewTargets, flowReviewSnapshots: rec.flowReviewSnapshots, flowReviewRound: rec.flowReviewRound, flowReviewConclusion: rec.flowReviewConclusion, dispatchBaseSha: rec.dispatchBaseSha, revertTarget: rec.revertTarget, cwd: rec.cwd, managedWorktree: rec.managedWorktree, repoRoot: rec.repoRoot || undefined, rolePrompt: rec.rolePrompt, reviewSliceRoots: rec.reviewSliceRoots, openedAt: rec.openedAt, lastUsage: rec.lastUsage, receivedTurnCids: rec.receivedTurnCids, commandJournal: rec.commandJournal, mcpFlight: rec.mcpFlight, carryCheckpoint: rec.carryCheckpoint,
               // Lazy-boot restored terminals that were IDLE + not part of a flow: their transcript
               // shows immediately; the query boots on first turn. Mid-turn + flow terminals boot now
               // (mid-turn needs auto-resume; flow needs its lane live).
-              carryRecap: journalRecovery ? null : (wasInterrupted ? recoveryRecap : idleRestoreCarry),
+              // A natively resumed turn has its own history; a recap would arrive as a second message.
+              carryRecap: journalRecovery ? null : (wasInterrupted ? (resumable ? null : recoveryRecap) : idleRestoreCarry),
               defer: deferRestore })
             const re = sessions.get(rec.id)
             if (!re && startsImmediately) releaseHostLane(rec.id)
             // Every interrupted role resumes exactly once. Flow lanes do not have a
             // startup redispatch path; excluding them here stranded conductors/builders.
-            if (re && wasInterrupted && !journalRecovery) {
+            if (re && willContinue) {
               re.pendingInterruptedRecovery = { resumable, recap: recoveryRecap }
               interruptedRecoveries.push(re)
             }
@@ -7879,8 +7881,13 @@ channel
           entry.pendingInterruptedRecovery = null
           if (!pending || sessions.get(entry.id) !== entry) return
           const recovery = recoverInterruptedTurn(entry, pending)
-          if (recovery === 'sent') process.stderr.write(`\n  ◆ auto-resumed interrupted Codex turn (${entry.id.slice(0, 8)}) — sent continue.\n`)
-          else if (recovery === 'recap-sent') process.stderr.write(`\n  ◆ resumed interrupted Codex turn (${entry.id.slice(0, 8)}) with a fresh context recap.\n`)
+          if (recovery === 'sent') process.stderr.write(`\n  ◆ auto-resumed interrupted turn (${entry.id.slice(0, 8)}) — sent continue.\n`)
+          else if (recovery === 'recap-sent') process.stderr.write(`\n  ◆ resumed interrupted turn (${entry.id.slice(0, 8)}) with a fresh context recap.\n`)
+          else if (recovery === 'unavailable') {
+            const evt = { kind: 'control', text: 'Couldn’t continue by itself. Send a message to continue.', cid: randomUUID() }
+            pushLog(entry, evt); entry.flush?.()
+            bcast('code-event', { term: entry.id, evt })
+          }
         }, 1000 + index * 5000)
         timer.unref?.()
       })
@@ -8148,8 +8155,7 @@ setInterval(async () => {
   realtimeRecoveryAttempt += 1
   realtimeRecoveryNextAt = Date.now() + waitMs
   process.stderr.write(`\n  ◇ realtime unavailable (${decision}) — preserving local agents; retrying in ${Math.round(waitMs / 1000)}s.\n`)
-  try { supabase.realtime?.disconnect?.() } catch { /* noop */ }
-  try { supabase.realtime?.connect?.() } catch { /* noop */ }
+  await recycleRealtime(supabase)
   realtimeRecoveryInFlight = false
 }, 15_000).unref()
 
