@@ -1,6 +1,6 @@
 {
   "name": "thinkpool-pair",
-  "version": "0.7.521",
+  "version": "0.7.522",
   "description": "Connect Claude Code, Codex, or Hermes on your computer to a thinkpool Code room.",
   "license": "Apache-2.0",
   "repository": {
@@ -39,6 +39,7 @@
     "context-contract.mjs",
     "context-windows.mjs",
     "claude-session.mjs",
+    "command-risk.mjs",
     "thinking-display.mjs",
     "code-automations.mjs",
     "terminal-name.mjs",

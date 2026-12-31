@@ -36,6 +36,7 @@ import { touchesLearnedSkillStore } from './learned-skills.mjs'
 import { AUTOMATION_MUTATION_MCP_TOOLS, AUTOMATION_READ_MCP_TOOLS } from './code-automations.mjs'
 import { createCumulativeEventRelay } from './cumulative-event-relay.mjs'
 import { claudeImageBlocks } from './claude-images.mjs'
+import { isDestructiveCommand } from './command-risk.mjs'
 import { claudeRateLimitLine, claudeApiRetryStatus } from './claude-limits.mjs'
 
 // Stall recovery after the turn produced output must never replay the person's
@@ -130,10 +131,7 @@ const SDK_VERSION = (() => {
 // ── risk classification — the accent/danger tier of the permission card ──
 // low (read-only) · medium (writes/runs) · network (leaves the machine) ·
 // high (destructive, deny-first). See the permission spec + mockups.
-// Any `rm`/`rmdir` with an argument is destructive (a bare `rm NOTES.md`
-// deletes just as permanently as `rm -rf`). Plus force-push, hard reset,
-// clean -f, DROP, mkfs/dd, sudo, /dev redirects, recursive chmod/chown, etc.
-const DESTRUCTIVE = /\brm\s+\S|\brmdir\s+\S|\bgit\s+(push\s+(-f|--force)|reset\s+--hard|clean\s+-[a-z]*f)|\bdrop\s+(table|database)\b|\b(mkfs|dd)\b|\bsudo\b|>\s*\/dev\/|\bchmod\s+-R|\bchown\s+-R|\bkillall\b|\btruncate\b/i
+// What counts as destructive lives in command-risk.mjs, shared with Codex.
 // TodoWrite only updates the agent's visible checklist (no filesystem or host
 // effect), so it never needs a card. Carding it in default mode stalled every
 // planned turn on a phone tap that Codex lanes never ask for.
@@ -162,7 +160,7 @@ export function classifyRisk(toolName, input) {
   if (AUTOMATION_MUTATION_MCP_TOOLS.includes(automationTool)) return 'medium'
   if (toolName === 'Bash') {
     const cmd = (input && (input.command ?? input.cmd)) || ''
-    return DESTRUCTIVE.test(cmd) ? 'high' : 'medium'
+    return isDestructiveCommand(cmd) ? 'high' : 'medium'
   }
   if (READONLY_TOOLS.has(toolName)) return 'low'
   if (NETWORK_TOOLS.has(toolName)) return 'network'

@@ -35,6 +35,7 @@ import { questionAnswerResponse } from './question-response.mjs'
 import { codexReviewTarget, isCodexCompactCommand } from './codex-commands.mjs'
 import { createCumulativeEventRelay } from './cumulative-event-relay.mjs'
 import { stallDecision, stallEvent } from './turn-stall.mjs'
+import { isDestructiveCommand } from './command-risk.mjs'
 import { codexCatastrophicHookCliArgs } from './catastrophic-command-guard.mjs'
 import { retryCodexSpawnAfterHostHeal } from './codex-host-heal.mjs'
 import {
@@ -543,8 +544,6 @@ export function codexExecFailedBeforeTurn({ stderr = '', eventTypes = [] } = {})
     || (/thread\/resume failed/i.test(message) && /failed to initialize session/i.test(message))
 }
 
-const CODEX_DESTRUCTIVE = /\brm\s+\S|\brmdir\s+\S|\bgit\s+(push\s+(-f|--force)|reset\s+--hard|clean\s+-[a-z]*f)|\bdrop\s+(table|database)\b|\b(mkfs|dd)\b|\bsudo\b|>\s*\/dev\/|\bchmod\s+-R|\bchown\s+-R|\bkillall\b|\btruncate\b/i
-
 export function codexApprovalCard(method, params = {}, item = null) {
   const id = String(params.approvalId || params.itemId || `${params.turnId || 'turn'}:${method}`)
   if (method === 'item/tool/requestUserInput') {
@@ -568,7 +567,7 @@ export function codexApprovalCard(method, params = {}, item = null) {
       id,
       toolName: 'Bash',
       input: { command, cwd: params.cwd || item?.cwd || '', ...(params.reason ? { reason: params.reason } : {}) },
-      risk: CODEX_DESTRUCTIVE.test(command) ? 'high' : 'medium',
+      risk: isDestructiveCommand(command) ? 'high' : 'medium',
     }
   }
   if (method === 'item/fileChange/requestApproval') {
