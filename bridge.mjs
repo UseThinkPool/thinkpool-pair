@@ -86,6 +86,8 @@ import {
   editAccountProfile,
   fetchAccountProfile,
   personalRoomHint,
+  personalityBlock,
+  personalityText,
   profileOpenInRoom,
 } from './personal-profile.mjs'
 import {
@@ -274,6 +276,7 @@ async function personalProfileHintFor(s, payload) {
   if (!state) return null   // profile revision unknown within the bound: no note this turn
   if (!s.profileHinted) {
     s.profileHinted = true
+    s.personalitySent = null   // the same fresh context has no personality either
     s.profileHintRevision = state.revision
     return personalRoomHint({ revision: state.revision })
   }
@@ -282,6 +285,23 @@ async function personalProfileHintFor(s, payload) {
     return personalRoomHint({ revision: state.revision, changed: true })
   }
   return null
+}
+
+// The owner's Assistant personality for lanes without the personal prompt (Codex,
+// Hermes, Antigravity). Personal Claude lanes carry it in that prompt instead
+// (personal-terminal.mjs), and a lane bound to a repository is coding, so it gets
+// none. Sent on a fresh context and again after an edit in Settings. Call after
+// personalProfileHintFor, which refreshes the cached account state.
+function personalityNoteFor(s, payload) {
+  if (!personalProfileToolsAvailable(s) || s.repoRoot || personalLaneNow(s) || !assistantRoomNow()) return null
+  if (!personalRoomCache.peek(room).known) return null
+  if (!myServeUid || String(payload?.authorId || '') !== myServeUid) return null
+  const stored = personalRoomCache.personality()
+  const text = personalityText(stored)
+  if (s.personalitySent === text) return null
+  const changed = !!s.personalitySent
+  s.personalitySent = text
+  return personalityBlock(stored, { changed })
 }
 
 // Per-terminal rolling scrollback (raw chars). Replayed to joining clients.
@@ -5125,6 +5145,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     learnedSkillPlugins: learnedSkillLane?.plugins || null,
     learnedSkillGuard: learnedSkillLane?.guard || null,
     personalMode: runtime === 'claude' ? () => personalLaneNow(entry) : null,
+    personality: () => personalRoomCache.personality(),
     // laneModel, NOT the raw `model` param: the SDK's `model` option OVERRIDES the
     // ANTHROPIC_MODEL supplied by resolveProviderEnv() in `env` below, so an inherited
     // Claude id here defeats the whole per-provider env. undefined → option omitted.
@@ -7442,6 +7463,7 @@ channel
     // "/review" text it replaced.
     const slashForSdk = /^\s*\//.test(sendText)
     const carried = []
+    let personalityNote = null
     if (!slashForSdk) {
       // A recap or checkpoint means the runtime context was rebuilt, so the profile
       // hint it carried is gone too.
@@ -7458,8 +7480,9 @@ channel
       }
       const profileHint = await personalProfileHintFor(s, payload)
       if (profileHint) carried.push(profileHint)
+      personalityNote = personalityNoteFor(s, payload)
     }
-    if (carried.length) { sendText = appendCurrentPersonRequest(carried, sendText); s.flush?.() }
+    if (carried.length || personalityNote) { sendText = appendCurrentPersonRequest(carried, sendText, { ownerNotes: [personalityNote] }); s.flush?.() }
     sendText = prependAttachedImageGuidance(sendText, nativeImageCandidates(payload.files, { updir: UPDIR }).length > 0)
     // The browser's `hostPath` is display metadata, not host authority. Rebuild
     // image paths from the bridge-owned UPDIR + deterministic attachment fields,

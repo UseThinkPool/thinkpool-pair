@@ -256,10 +256,13 @@ export function resolveCheckpointCarry(carryRecap, carryCheckpoint) {
   return { pendingRecap, pendingCheckpoint }
 }
 
-export function appendCurrentPersonRequest(carried, text) {
-  const contexts = (Array.isArray(carried) ? carried : [carried])
-    .map(safeRecapText)
-    .filter(Boolean)
+// `ownerNotes` are the owner's own settings (their Assistant personality), not
+// carried transcript, so the recap privacy filter must not drop them.
+export function appendCurrentPersonRequest(carried, text, { ownerNotes = [] } = {}) {
+  const contexts = [
+    ...(Array.isArray(carried) ? carried : [carried]).map(safeRecapText),
+    ...ownerNotes,
+  ].filter(Boolean)
   // The live request is the person's own turn, not carried transcript: it goes
   // to the agent verbatim, exactly as it does on a turn with no carried context.
   // Redacting it here erased any request carrying an attachment's host path

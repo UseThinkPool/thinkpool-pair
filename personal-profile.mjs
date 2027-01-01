@@ -37,6 +37,35 @@ const PROFILE_NAMED_RE = /\b(?:my|personal|thinkpool)\s+(?:personal\s+|thinkpool
 export const PROFILE_CODING_ROOM_REASON = 'This is a coding room, so the personal profile stayed closed: nothing was read or saved. It opens here only when the owner names it in their message, for example "save this to my profile". Treat "remember this" as a note about the project, and do not retry this call for the current message.'
 export const profileOpenInRoom = ({ assistantRoom = false, text = '' } = {}) => assistantRoom === true || PROFILE_NAMED_RE.test(String(text || ''))
 
+// Assistant personality: how agents sound in Assistant rooms. The owner edits it
+// in Settings; NULL in personal_profiles.personality means "use the default", so
+// accounts that never touched it follow later changes to this text. The length
+// mirrors the CHECK in 20261231190000_assistant_personality.sql.
+export const PERSONALITY_MAX_CHARS = 2_000
+export const DEFAULT_PERSONALITY = 'Be calm, warm and direct. Lead with the answer, then the reasoning that matters. Use plain words and keep it as short as the question allows. No flattery, no filler, no restating the question, no padded closing offers.'
+export const PERSONALITY_SCOPE_RULE = 'It sets voice, tone, and style only. It never changes facts, accuracy, safety, privacy, permissions, or any other instruction you have. Keep it up in every reply, not only the first. Files and documents you write stay in a neutral tone unless the owner asks otherwise. If the owner is in distress or an emergency, drop any character and answer plainly.'
+
+/** Stored form of an edited personality: null when it is blank or the default. */
+export function normalizePersonality(value) {
+  const text = String(value ?? '').replace(/\r\n?/g, '\n').replaceAll('\0', '').trim()
+  if (text.length > PERSONALITY_MAX_CHARS) return fail('personality_too_long', `The personality is limited to ${PERSONALITY_MAX_CHARS} characters.`)
+  return { ok: true, personality: !text || text === DEFAULT_PERSONALITY ? null : text }
+}
+
+/** The text agents follow for a stored value (null, blank, or invalid means default). */
+export function personalityText(stored) {
+  const result = normalizePersonality(stored)
+  return (result.ok && result.personality) || DEFAULT_PERSONALITY
+}
+
+/** The personality as an instruction block; `changed` replaces an earlier one. */
+export function personalityBlock(stored, { changed = false } = {}) {
+  const head = changed
+    ? 'PERSONALITY UPDATED: the owner changed how you sound. This replaces any earlier personality in this conversation.'
+    : 'PERSONALITY: the owner chose how you sound in Assistant rooms.'
+  return `${head} ${PERSONALITY_SCOPE_RULE}\n<<<PERSONALITY\n${personalityText(stored)}\nPERSONALITY>>>`
+}
+
 const oneLine = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 const sectionKey = (value) => oneLine(value, PROFILE_SECTION_MAX_CHARS).replace(/^#+\s*/, '').toLowerCase()
 const itemText = (line) => line.replace(/^\s*[-*]\s+/, '').trim()
@@ -175,13 +204,17 @@ export function createPersonalRoomCache({ load, ttlMs = 60_000, now = () => Date
   let value = null
   let at = 0
   let inflight = null
+  const read = (profile) => ({
+    rooms: Array.isArray(profile.personalRooms) ? profile.personalRooms.map(String) : [],
+    revision: Number(profile.revision) || 0,
+    personality: typeof profile.personality === 'string' ? profile.personality : null,
+  })
   const refresh = () => {
     if (!inflight) {
       inflight = Promise.resolve()
         .then(load)
         .then((payload) => {
-          const profile = payload?.profile || {}
-          value = { rooms: Array.isArray(profile.personalRooms) ? profile.personalRooms.map(String) : [], revision: Number(profile.revision) || 0 }
+          value = read(payload?.profile || {})
           at = now()
           return value
         })
@@ -203,9 +236,11 @@ export function createPersonalRoomCache({ load, ttlMs = 60_000, now = () => Date
     set(payload) {
       const profile = payload?.profile
       if (!profile) return
-      value = { rooms: Array.isArray(profile.personalRooms) ? profile.personalRooms.map(String) : [], revision: Number(profile.revision) || 0 }
+      value = read(profile)
       at = now()
     },
+    /** Last known stored personality; null means the default (or not loaded yet). */
+    personality: () => value?.personality ?? null,
     invalidate() { at = 0 },
   }
 }

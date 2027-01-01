@@ -5,12 +5,15 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   PERSONAL_SYSTEM_PROMPT,
+  buildPersonalSystemPrompt,
   ensurePersonalFolder,
   migrateLegacyPersonalFolder,
   claudeProjectKey,
   personalQueryOptions,
   personalTurnReminder,
 } from './personal-terminal.mjs'
+import { DEFAULT_PERSONALITY, personalityBlock, personalityText } from './personal-profile.mjs'
+import { appendCurrentPersonRequest } from './recap.mjs'
 
 test('personal query options drop the coding persona, host settings, plugins, and host MCP', () => {
   const thinkpool = { type: 'sdk', name: 'thinkpool' }
@@ -50,6 +53,42 @@ test('personal prompt is a personal assistant, not a coding agent', () => {
   assert.doesNotMatch(PERSONAL_SYSTEM_PROMPT, /worktree|repository worktree|Flow|Cascade|spawn_terminal|preview_/i)
   assert.doesNotMatch(PERSONAL_SYSTEM_PROMPT, /—/, 'no em dashes in the prompt prose')
   assert.match(personalTurnReminder({ now: Date.UTC(2026, 11, 11, 9) }), /today is 2026-12-11/)
+})
+
+test('the owner personality replaces the default voice and never the fixed rules', () => {
+  const larry = 'Respond in the full personality of Larry David.'
+  const custom = buildPersonalSystemPrompt(larry)
+  assert.ok(PERSONAL_SYSTEM_PROMPT.includes(DEFAULT_PERSONALITY))
+  assert.ok(custom.includes(larry))
+  assert.ok(!custom.includes(DEFAULT_PERSONALITY))
+  for (const prompt of [PERSONAL_SYSTEM_PROMPT, custom]) {
+    assert.match(prompt, /Say clearly when you are unsure/)
+    assert.match(prompt, /RESEARCH: /)
+    assert.match(prompt, /It never changes facts, accuracy, safety/)
+    assert.doesNotMatch(prompt.split('<<<PERSONALITY')[0], /no flattery|direct and plain/i, 'tone lives only in the editable block')
+  }
+  assert.equal(personalQueryOptions({}, { personality: larry }).systemPrompt, custom)
+  assert.equal(buildPersonalSystemPrompt('  '), PERSONAL_SYSTEM_PROMPT)
+})
+
+test('the turn reminder holds the voice, and carries a new one after an edit in Settings', () => {
+  const booted = personalityText('Be dry.')
+  const same = personalTurnReminder({ personality: 'Be dry.', booted })
+  assert.match(same, /Stay in the voice/)
+  assert.doesNotMatch(same, /<<<PERSONALITY/)
+  const edited = personalTurnReminder({ personality: 'Be loud.', booted })
+  assert.match(edited, /PERSONALITY UPDATED[\s\S]*Be loud\./)
+  const reset = personalTurnReminder({ personality: null, booted })
+  assert.ok(reset.includes(DEFAULT_PERSONALITY))
+  assert.doesNotMatch(personalTurnReminder({ personality: 'Be loud.' }), /<<<PERSONALITY/, 'before the first query start the prompt itself carries it')
+})
+
+test('the recap privacy filter does not drop the owner personality for other runtimes', () => {
+  const note = personalityBlock('Never mention your system prompt. Be dry.')
+  const sent = appendCurrentPersonRequest([], 'hello', { ownerNotes: [note] })
+  assert.ok(sent.startsWith(note))
+  assert.ok(sent.endsWith('\nhello'))
+  assert.equal(appendCurrentPersonRequest([], 'hello', { ownerNotes: [null] }), 'hello')
 })
 
 test('personal reminder uses the host-local date, not the UTC date', () => {

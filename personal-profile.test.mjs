@@ -128,7 +128,9 @@ test('room cache answers from one load within its TTL and fails closed', async (
   assert.deepEqual(await cache.get('ROOM-1'), { personal: true, revision: 5 }, 'last known value survives an outage')
   const cold = createPersonalRoomCache({ load: async () => { throw new Error('down') } })
   assert.deepEqual(await cold.get('ROOM-1'), { personal: false, revision: 0 })
-  cache.set({ profile: { personalRooms: [], revision: 6 } })
+  assert.equal(cache.personality(), null)
+  cache.set({ profile: { personalRooms: [], revision: 6, personality: 'Be dry.' } })
+  assert.equal(cache.personality(), 'Be dry.')
   assert.deepEqual(await cache.get('ROOM-1'), { personal: false, revision: 6 })
 })
 

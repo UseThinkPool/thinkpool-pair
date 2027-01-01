@@ -21,6 +21,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { sanitizeSession } from './transcript-sanitize.mjs'
 import { pickResumeSessionId } from './resume-session.mjs'
 import { personalQueryOptions, personalTurnReminder } from './personal-terminal.mjs'
+import { personalityText } from './personal-profile.mjs'
 import { reviewGatePreToolDecision } from './review-gate.mjs'
 import { reviewLaneToolDecision } from './review-lane-policy.mjs'
 import { crossPostNeedsCard } from './cross-terminal.mjs'
@@ -385,7 +386,7 @@ export function startsSdkModelActivity (m) {
   return m.type === 'system' && m.subtype === 'thinking_tokens'
 }
 
-export function startClaudeSession({ cwd, model, effort: initialEffort = 'high', resume, env, mode: initialMode = 'default', onEvent, onRateLimitSnapshot = null, requestPermission, mcpServers, crossPostGate, crossRoomPostGate, didSpawnTarget = null, terminalRolePrompt, rolePrompt, blockSubagents = false, onSubmitPlan = null, onLaneDone = null, onReviewVerdict = null, reviewGate = null, reviewLane = false, spawned = false, lazy = false, roomContext = null, suggest = true, prepareCwd = null, admitStart = null, resilienceObserver = null, resilience = null, sandbox = null, serviceTier: initialServiceTier = 'default', learnedSkillPlugins = null, learnedSkillGuard = null, personalMode = null }) {
+export function startClaudeSession({ cwd, model, effort: initialEffort = 'high', resume, env, mode: initialMode = 'default', onEvent, onRateLimitSnapshot = null, requestPermission, mcpServers, crossPostGate, crossRoomPostGate, didSpawnTarget = null, terminalRolePrompt, rolePrompt, blockSubagents = false, onSubmitPlan = null, onLaneDone = null, onReviewVerdict = null, reviewGate = null, reviewLane = false, spawned = false, lazy = false, roomContext = null, suggest = true, prepareCwd = null, admitStart = null, resilienceObserver = null, resilience = null, sandbox = null, serviceTier: initialServiceTier = 'default', learnedSkillPlugins = null, learnedSkillGuard = null, personalMode = null, personality = null }) {
   // Per-turn reminder + live ROOM NOW tail. roomContext (bridge-supplied) returns the
   // room's CURRENT state — sibling lanes, active git worktrees — or null. The static
   // rules keep the agent aware of the room's FEATURES; the live tail keeps it aware of
@@ -397,10 +398,13 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
   const personalNow = () => {
     try { return typeof personalMode === 'function' ? personalMode() === true : personalMode === true } catch { return false }
   }
+  // The owner's stored personality (null = default), read at the same two moments.
+  const personalityNow = () => { try { return typeof personality === 'function' ? personality() : personality } catch { return null } }
+  let bootedPersonality = null
   let userPromptNo = 0
   let forceFullReminder = true
   const roomReminder = (text, { promptIndex = 0, forceFull = false, turnCause = null } = {}) => {
-    if (personalNow()) return personalTurnReminder()
+    if (personalNow()) return personalTurnReminder({ personality: personalityNow(), booted: bootedPersonality })
     const fullReminder = usesFullThinkPoolReminder({ promptIndex, forceFull, turnCause })
     const live = selectRoomContext({ force: fullReminder })
     const role = String(terminalRolePrompt || '').trim()
@@ -1216,7 +1220,9 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
       const baseOpts = { ...opts, ...pluginOpts }
       // A personal lane drops the coding persona, host settings, plugins, and host
       // MCP servers, keeping only the account login and the thinkpool tools.
-      const queryOpts = personalNow() ? personalQueryOptions(baseOpts, { withLogin: withUserClaudeLogin }) : baseOpts
+      const lanePersonality = personalityNow()
+      bootedPersonality = personalityText(lanePersonality)
+      const queryOpts = personalNow() ? personalQueryOptions(baseOpts, { withLogin: withUserClaudeLogin, personality: lanePersonality }) : baseOpts
       q = query({ prompt: input.stream, options: { ...queryOpts, abortController: myAc, ...(sessionId ? { resume: sessionId } : {}) } })
       for await (const m of q) {
         if (closed) break
