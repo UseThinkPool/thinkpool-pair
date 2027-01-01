@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { deleteDesignAssetDraft, designPrompt, designTranscript, materializeDesignAsset, refreshDesignSource, resolveDesignSource, resolveDesignSourceMap, resolveManifestDesignSource, resolveManifestDisplaySource, resolvePreviewDesignSource, resolveRequestSourceIdentity, restoreDesignSources, sourceRevision, syncRealtimeAuth, validateDesignBatchRequest, validateDesignRequest } from './design-edit.mjs'
+import { deleteDesignAssetDraft, designPrompt, designSourceIssue, designTranscript, materializeDesignAsset, refreshDesignSource, resolveDesignSource, resolveDesignSourceMap, resolveManifestDesignSource, resolveManifestDisplaySource, resolvePreviewDesignSource, resolveRequestSourceIdentity, restoreDesignSources, sourceRevision, syncRealtimeAuth, validateDesignBatchRequest, validateDesignRequest } from './design-edit.mjs'
 
 test('realtime auth is pinned to the owner token and falls back safely', async () => {
   const seen = []
@@ -393,4 +393,59 @@ test('preview snapshots and revision backups survive migration and restore in a 
     assert.equal(after.source, before.source)
     assert.ok(fs.existsSync(after.backupPath))
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('a missing build folder is fine, but a preview root can never leave the workspace', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-preview-root-'))
+  try {
+    const root = path.join(base, 'workspace'), box = path.join(base, 'outbox'), elsewhere = path.join(base, 'elsewhere')
+    for (const dir of [root, box, path.join(elsewhere, 'dist')]) fs.mkdirSync(dir, { recursive: true })
+    const snapshot = path.join(box, 'page--source.html')
+    fs.writeFileSync(snapshot, '<h1>Page</h1>')
+    const resolve = (previewRoot) => resolvePreviewDesignSource({
+      sourceKind: 'preview', snapshot, route: '/', previewRoot, captureKey: JSON.stringify([previewRoot, '/']),
+    }, root, box)
+    assert.ok(resolve('dist'))
+    assert.ok(resolve('packages/web/dist'))
+    assert.equal(resolve('../elsewhere/dist'), null)
+    assert.equal(resolve('../elsewhere/gone'), null)
+    fs.symlinkSync(elsewhere, path.join(root, 'linked'))
+    assert.equal(resolve('linked/dist'), null)
+    assert.equal(resolve('linked/gone'), null, 'a missing folder behind an escaping symlink is still refused')
+  } finally { fs.rmSync(base, { recursive: true, force: true }) }
+})
+
+test('a frozen source map is trusted only from this lane outbox under its reserved name', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-frozen-map-'))
+  try {
+    const box = path.join(root, 'outbox'), other = path.join(root, 'other')
+    fs.mkdirSync(box); fs.mkdirSync(other)
+    const write = (file) => { fs.writeFileSync(file, '{"version":1,"entries":{}}'); return file }
+    const dist = path.join(root, 'dist')
+    assert.ok(resolveDesignSourceMap(write(path.join(box, 'page--source-map.txt')), dist, root, box))
+    assert.equal(resolveDesignSourceMap(write(path.join(box, 'page.txt')), dist, root, box), null)
+    assert.equal(resolveDesignSourceMap(write(path.join(other, 'page--source-map.txt')), dist, root, box), null)
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('view-only cards carry a plain reason without host paths', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-view-only-'))
+  try {
+    const root = path.join(base, 'workspace'), box = path.join(base, 'outbox')
+    for (const dir of [box, path.join(root, 'dist')]) fs.mkdirSync(dir, { recursive: true })
+    const write = (file) => { fs.writeFileSync(file, '<h1>Page</h1>'); return file }
+    const issue = (source) => designSourceIssue({ source, html: source }, root, { box })
+    assert.equal(issue(write(path.join(root, 'page.html'))), null)
+    const reasons = [
+      [issue(write(path.join(base, 'page.html'))), /outside this lane workspace/],
+      [issue(path.join(root, 'gone.html')), /no longer exists/],
+      [issue(write(path.join(root, 'dist', 'page.html'))), /generated folder/],
+      [issue(write(path.join(root, 'page.txt'))), /not an \.html file/],
+      [designSourceIssue({ sourceKind: 'preview' }, root, { box }), /could not be verified/],
+    ]
+    for (const [reason, expected] of reasons) {
+      assert.match(reason, expected)
+      assert.ok(!reason.includes(base))
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }) }
 })

@@ -22,7 +22,6 @@ import { sanitizeSession } from './transcript-sanitize.mjs'
 import { pickResumeSessionId } from './resume-session.mjs'
 import { personalQueryOptions, personalTurnReminder } from './personal-terminal.mjs'
 import { personalityText } from './personal-profile.mjs'
-import { reviewGatePreToolDecision } from './review-gate.mjs'
 import { reviewLaneToolDecision } from './review-lane-policy.mjs'
 import { crossPostNeedsCard } from './cross-terminal.mjs'
 import { WORKER_CROSSPOST_REASON, WORKER_DECLINED_REASON, WORKER_QUESTION_REASON } from './spawned-lane-policy.mjs'
@@ -386,7 +385,7 @@ export function startsSdkModelActivity (m) {
   return m.type === 'system' && m.subtype === 'thinking_tokens'
 }
 
-export function startClaudeSession({ cwd, model, effort: initialEffort = 'high', resume, env, mode: initialMode = 'default', onEvent, onRateLimitSnapshot = null, requestPermission, mcpServers, crossPostGate, crossRoomPostGate, didSpawnTarget = null, terminalRolePrompt, rolePrompt, blockSubagents = false, onSubmitPlan = null, onLaneDone = null, onReviewVerdict = null, reviewGate = null, reviewLane = false, spawned = false, lazy = false, roomContext = null, suggest = true, prepareCwd = null, admitStart = null, resilienceObserver = null, resilience = null, sandbox = null, serviceTier: initialServiceTier = 'default', learnedSkillPlugins = null, learnedSkillGuard = null, personalMode = null, personality = null }) {
+export function startClaudeSession({ cwd, model, effort: initialEffort = 'high', resume, env, mode: initialMode = 'default', onEvent, onRateLimitSnapshot = null, requestPermission, mcpServers, crossPostGate, crossRoomPostGate, didSpawnTarget = null, terminalRolePrompt, rolePrompt, reviewLane = false, spawned = false, lazy = false, roomContext = null, suggest = true, prepareCwd = null, admitStart = null, resilienceObserver = null, resilience = null, serviceTier: initialServiceTier = 'default', learnedSkillPlugins = null, learnedSkillGuard = null, personalMode = null, personality = null }) {
   // Per-turn reminder + live ROOM NOW tail. roomContext (bridge-supplied) returns the
   // room's CURRENT state — sibling lanes, active git worktrees — or null. The static
   // rules keep the agent aware of the room's FEATURES; the live tail keeps it aware of
@@ -807,35 +806,15 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     // CLAUDE REVIEW-LANE READ-ONLY ALLOWLIST (deny-by-default). bridge.mjs sets `reviewLane`
     // for a claude sliceType='review' lane. Such a lane runs in bypassPermissions mode so it
     // never raises a permission card — which means THIS allowlist, enforced before the auto-
-    // allow path and the folder-containment reviewGate below, is the sole authority on its
-    // toolset. On allow we return permissionDecision:'allow' (no card); on deny, 'deny'. Unlike
-    // reviewGate (folder containment + Bash heuristics), the allowlist is name-based, so an
-    // unmatched Bash or a write outside the repo is impossible. A throwing decision fails
+    // allow path, is the sole authority on its toolset. On allow we return
+    // permissionDecision:'allow' (no card); on deny, 'deny'. The allowlist is name-based, so
+    // an unmatched Bash or a write outside the repo is impossible. A throwing decision fails
     // CLOSED (deny), never a silent allow.
     if (reviewLane) {
       let verdict
       try { verdict = reviewLaneToolDecision({ toolName, input: toolInput }) }
       catch (e) { verdict = { allow: false, reason: `review-lane policy error — denied: ${e?.message || e}` } }
       return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: verdict.allow ? 'allow' : 'deny', permissionDecisionReason: verdict.reason } }
-    }
-    // S5 (slice 1b) — REVIEW-LANE WRITE-BLOCK. A review lane is ADVERSARIAL: it reads +
-    // runs/tests the slice(s) it reviews and emits a verdict, but it must be STRUCTURALLY
-    // unable to Edit/Write/commit the code under review (a reviewer that edits is a second
-    // builder → a false PASS). `reviewGate` is set ONLY on review lanes (bridge.mjs wires it
-    // to reviewGateDecision over the reviewed slices' worktree roots). It runs BEFORE the
-    // normal auto-allow path, so the deny is structural even in the lane's bypassPermissions
-    // mode. Read + run/test stay allowed
-    // (the gate allows read-only tools + non-write Bash — the reviewer's whole method). The
-    // real mitigation for Bash-quoting bypasses is worktree isolation (the review lane runs
-    // in its OWN worktree, not the slice's) — guaranteed by the spawn path.
-    const reviewDeny = reviewGatePreToolDecision({ reviewGate, toolName, toolInput })
-    if (reviewDeny) return reviewDeny
-    // With the OS sandbox on (bridge-supplied for review lanes), a reviewer's Bash can
-    // write only inside its own worktree, enforced by the kernel rather than by quoting
-    // heuristics. That is the Codex review-mode contract, so run/test Bash proceeds
-    // without a card instead of stalling an autonomous reviewer on a phone tap.
-    if (reviewGate && opts.sandbox?.enabled && opts.sandbox?.allowUnsandboxedCommands === false && toolName === 'Bash' && classifyRisk(toolName, toolInput) !== 'high') {
-      return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'Auto-approved (review lane Bash inside the OS write sandbox).' } }
     }
     // thinkpool cross-terminal READ (B2) is read-only + within-room — never
     // prompt, in any mode. It still surfaces as a tool card so the room sees the peek.
@@ -1101,9 +1080,6 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
   if (cwd) opts.cwd = cwd
   if (model) opts.model = model
   opts.effort = effort
-  // OS-enforced containment (Claude Code's own Seatbelt/bubblewrap sandbox) for lanes that
-  // must not write outside their own worktree — the bridge passes this for review lanes.
-  if (sandbox && typeof sandbox === 'object') opts.sandbox = sandbox
   // Fast mode is a session-scoped flag setting; live toggles go through applyFlagSettings.
   if (serviceTier === 'fast') opts.settings = { fastMode: true }
   // NB: resume is NOT baked into opts — runQuery sets it per-run from the live `sessionId`

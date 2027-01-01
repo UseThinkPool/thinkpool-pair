@@ -36,26 +36,6 @@ test('fresh terminal gets a dedicated managed worktree from the upstream default
   assert.deepEqual(calls.find(({ args }) => args[0] === 'worktree'), { args: ['worktree', 'add', '-b', rec.branch, rec.dir, 'origin/HEAD'], cwd: '/repo' })
 })
 
-test('checkpoint branch requires and uses its exact validated base SHA', () => {
-  const calls = []
-  const sha = 'a'.repeat(40)
-  const rec = createManagedLaneWorktree({
-    terminalId: 'branch-1234', cwd: '/repo', baseSha: sha,
-    git: (args, cwd) => {
-      calls.push({ args, cwd })
-      if (args[1] === '--show-toplevel') return '/repo\n'
-      if (args[0] === 'rev-parse' && args[2] === `${sha}^{commit}`) return `${sha}\n`
-      return ''
-    }, fsImpl: { mkdirSync: () => {} },
-  })
-  assert.equal(rec.baseSha, sha)
-  assert.deepEqual(calls.find(({ args }) => args[0] === 'worktree'), { args: ['worktree', 'add', '-b', rec.branch, rec.dir, sha], cwd: '/repo' })
-})
-
-test('checkpoint branch fails closed when its SHA cannot be verified', () => {
-  assert.throws(() => createManagedLaneWorktree({ terminalId: 'branch-1234', cwd: '/repo', baseSha: 'a'.repeat(40), git: (args) => args[1] === '--show-toplevel' ? '/repo' : '', fsImpl: { mkdirSync: () => {} } }), /unavailable/)
-})
-
 test('local ignored env files are linked into a worktree without copying secrets', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'thinkpool-lane-env-root-'))
   const dir = mkdtempSync(path.join(tmpdir(), 'thinkpool-lane-env-dir-'))
@@ -172,13 +152,6 @@ test('ordinary lane fetches origin before choosing its base; a failed fetch is r
   assert.deepEqual(calls[1], { args: ['fetch', '--prune', '--quiet', 'origin'], cwd: '/repo' })
   assert.ok(calls.findIndex(({ args }) => args[0] === 'fetch') < calls.findIndex(({ args }) => args[0] === 'worktree'))
   assert.deepEqual(reports, [{ ok: false, reason: 'fatal: unable to access origin' }])
-})
-
-test('checkpoint lanes (exact base SHA) never fetch', () => {
-  const calls = []
-  const sha = 'b'.repeat(40)
-  createManagedLaneWorktree({ terminalId: 'ckpt1234', cwd: '/repo', baseSha: sha, git: (args) => { calls.push(args); return args[1] === '--show-toplevel' ? '/repo' : sha }, fsImpl: { mkdirSync: () => {}, existsSync: () => false } })
-  assert.equal(calls.some((args) => args[0] === 'fetch'), false)
 })
 
 test('fastForwardCheckout: fast-forwards a clean main that is behind, reports a dirty one, skips other branches', () => {

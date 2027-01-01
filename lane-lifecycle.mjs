@@ -150,23 +150,6 @@ export function projectLaneLifecycle ({
   return Object.freeze(out)
 }
 
-export function projectFlowLifecycle (rawStatus) {
-  switch (rawStatus) {
-    case 'building': case 'dispatched': case 'reviewing': case 'assembling': case 'planning':
-      return base(LIFECYCLE_STATE.WORKING, null, { rawStatus, phase: rawStatus })
-    case 'awaiting_approval': case 'approved':
-      return base(LIFECYCLE_STATE.BLOCKED, BLOCKED_REASON.NEEDS_DECISION, { rawStatus })
-    case 'pending': case 'ready': case 'reverted':
-      return base(LIFECYCLE_STATE.BLOCKED, BLOCKED_REASON.DEPENDENCY, { rawStatus })
-    case 'failed': return base(LIFECYCLE_STATE.FAILED, null, { rawStatus })
-    case 'cancelled': case 'canceled': return base(LIFECYCLE_STATE.CANCELED, null, { rawStatus })
-    // `done` is the Flow execution boundary. Commits and artifacts remain
-    // unverified evidence until an authority-bound receipt observes them.
-    case 'done': return base(LIFECYCLE_STATE.DONE, null, { rawStatus })
-    default: return base(LIFECYCLE_STATE.BLOCKED, BLOCKED_REASON.NEEDS_INPUT, { rawStatus })
-  }
-}
-
 export function projectRecoveryWatermark ({ events = [], epoch = 0, floor = null, gap = null, offline = false, stale = false } = {}) {
   const replay = normalizeReplayEvents(events)
   const foreignEpoch = replay.events.some((e) => Number.isFinite(e?.epoch) && e.epoch !== epoch)

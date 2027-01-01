@@ -589,7 +589,7 @@ export const preferredHermesClaudeReviewModel = (models = []) => {
 
 // Returned alongside read_terminal output so the orchestrator gets a structural
 // provider verdict at the exact moment it observes the failed worker. A Hermes
-// fallback is a visible ordinary worker, never hidden delegate_task and never Flow.
+// fallback is a visible ordinary worker, never hidden delegate_task.
 // Hermes ACP 0.18.2 cannot enforce read-only review, so the note states the honest
 // permission-gated boundary instead of pretending mode="default" is structural plan.
 export const nativeClaudeFallbackHint = ({ parentRuntime, parentModels, targetRuntime, targetLog } = {}) => {
@@ -597,7 +597,7 @@ export const nativeClaudeFallbackHint = ({ parentRuntime, parentModels, targetRu
   const stop = 'thinkpool provider status: native Claude access failed at the account/provider level. Do not retry Sonnet, Opus, Haiku, or another model alias on the same native Claude provider during this task.'
   const fallback = parentRuntime === 'hermes' ? preferredHermesClaudeReviewModel(parentModels) : null
   if (!fallback) return `\n\n${stop} Use a different available runtime/provider once, or report the blocker.`
-  return `\n\n${stop} For a visible manual review fallback, spawn exactly one worker with runtime="hermes", model=${JSON.stringify(fallback)}, mode="default", and sliceType="review". This Hermes lane is permission-gated, not structurally read-only: instruct it not to edit, deny/stop any write request, and do not treat its review as a Flow safety proof. Never use Hermes delegate_task.`
+  return `\n\n${stop} For a visible manual review fallback, spawn exactly one worker with runtime="hermes", model=${JSON.stringify(fallback)}, mode="default", and sliceType="review". This Hermes lane is permission-gated, not structurally read-only: instruct it not to edit, deny/stop any write request, and do not treat its review as a safety proof. Never use Hermes delegate_task.`
 }
 
 // ── Live per-turn room snapshot ("ROOM NOW") ─────────────────────────────────
@@ -738,15 +738,11 @@ export const maxSpawnedFor = (plan, limits = SPAWN) => {
   return plan === 'plus' ? o.plusMaxSpawned : o.freeMaxSpawned
 }
 
-// One shared definition of a plan-metered active worker. Flow conductors coordinate
-// work but are not worker capacity, and completed Flow lanes stay inspectable without
-// occupying an active-worker slot. Ordinary Ensemble workers become settled only after
+// One shared definition of a plan-metered active worker. A worker becomes settled only after
 // their durable owner handback exists, so they remain reviewable without blocking a
 // later Cascade wave.
 export const isActiveDispatchedWorker = (entry) =>
   !!entry?.spawnedBy &&
-  entry.flowRole !== 'conductor' &&
-  !(entry.flowTaskKey && entry.flowDone) &&
   entry.workerSettled !== true
 
 export const countActiveDispatchedWorkers = (entries = []) =>
@@ -756,13 +752,12 @@ export const countActiveDispatchedWorkers = (entries = []) =>
 // for human review, but their inactive runtime no longer consumes a machine slot.
 export const isSettledDispatchedWorker = (entry) =>
   !!entry?.spawnedBy &&
-  !String(entry.spawnedBy).startsWith('flow:') &&
   entry.workerSettled === true
 
 export const countMachineRuntimeLanes = (entries = []) =>
   [...entries].filter((entry) => !isSettledDispatchedWorker(entry)).length
 
-// Host-wide admission is shared by every path that opens a lane, including Flow.
+// Host-wide admission is shared by every path that opens a lane.
 // `machineMax` is intentionally plan-independent: it protects the bridge machine.
 export const machineCapacityDecision = ({ totalLive = 0, disabled = false } = {}, limits = SPAWN) => {
   const o = { ...SPAWN, ...(limits || {}) }
@@ -771,7 +766,7 @@ export const machineCapacityDecision = ({ totalLive = 0, disabled = false } = {}
   return { ok: true }
 }
 
-// Plan + machine capacity authority for every active Ensemble or Flow worker.
+// Plan + machine capacity authority for every active Ensemble worker.
 // Memory is sampled by the caller immediately after this pure gate because it is
 // host IO; provider limits remain enforced by the selected runtime/provider.
 export const activeWorkerCapacityDecision = ({ spawnedLive = 0, totalLive = 0, plan = 'free', disabled = false } = {}, limits = SPAWN) => {
@@ -899,12 +894,6 @@ export function buildDispatchPreview ({ args, initiatorTerminalId, roomCode, bri
   })
 }
 
-export function authorizeDispatchApproval ({ preview, approvedFingerprint, args, initiatorTerminalId, roomCode, bridgeAuthorityId, localAuthorityId, context = {}, decision = 'allow', consumed = false, permissionId = null, consumedPermissionId = null, limits = SPAWN } = {}) {
-  if (decision !== 'allow') return { ok: false, code: 'dispatch_canceled' }
-  if (consumed) return { ok: false, code: permissionId && permissionId === consumedPermissionId ? 'idempotent_replay' : 'approval_replayed' }
-  return authorizeBoundDispatch({ preview, approvedFingerprint, args, initiatorTerminalId, roomCode, bridgeAuthorityId, localAuthorityId, context, limits })
-}
-
 // Spawned workers are autonomous by product contract: Dispatch never pauses on
 // a room approval card, and every worker runs in bypassPermissions. The immutable
 // preview still binds the exact package and caps, which are rechecked immediately
@@ -921,34 +910,6 @@ function authorizeBoundDispatch ({ preview, approvedFingerprint, args, initiator
   const gate = spawnDecision(context, limits)
   if (!gate.ok) return { ok: false, code: 'cap_denied', reason: gate.reason }
   return { ok: true, code: 'approved', preview: current }
-}
-
-// A public Realtime broadcast is only a wake-up hint. This verifier consumes the
-// rows the bridge re-read through its authenticated room-member token. Exactly one
-// durable winner (resolved_by) must own both the resolution and the single delivery
-// attempt, and every immutable authority/fingerprint field must match.
-export function verifyDurableDispatchAuthority ({ item, events = [], expected = {} } = {}) {
-  const fail = (code) => ({ ok: false, code })
-  const fp = String(expected.fingerprint || '')
-  if (!item || item.id !== expected.controlItemId) return fail('control_item_mismatch')
-  if (item.session_code !== String(expected.roomCode || '').toUpperCase()) return fail('wrong_room')
-  if (item.action_kind !== 'dispatch' || item.item_kind !== 'approval') return fail('wrong_action')
-  if (item.status !== 'resolved' || item.resolution_code !== 'approved' || !item.resolved_by) return fail('not_approved')
-  if (item.resolution_policy !== 'either_member' || item.required_actor_id != null) return fail('wrong_resolution_policy')
-  if (item.bridge_authority_id !== expected.bridgeAuthorityId) return fail('wrong_bridge_authority')
-  if (item.local_authority_id !== expected.localAuthorityId) return fail('wrong_local_authority')
-  if (!/^[0-9a-f]{64}$/.test(fp)) return fail('invalid_fingerprint')
-  if (!String(item.request_context?.action || '').includes(`fp:${fp}`)) return fail('request_fingerprint_mismatch')
-  if (item.resolution_payload?.dispatch_fingerprint !== fp) return fail('resolution_fingerprint_mismatch')
-  const relevant = (Array.isArray(events) ? events : []).filter((event) => event?.item_id === item.id)
-  const resolutions = relevant.filter((event) => event.event_type === 'resolved' && event.actor_id === item.resolved_by &&
-    event.payload?.resolution_payload?.dispatch_fingerprint === fp && event.payload?.resolution_code === 'approved')
-  if (resolutions.length !== 1) return fail('resolution_event_mismatch')
-  const attempts = relevant.filter((event) => event.event_type === 'delivery_attempted' && event.actor_id === item.resolved_by &&
-    event.payload?.data?.dispatch_fingerprint === fp)
-  if (attempts.length !== 1) return fail('delivery_attempt_mismatch')
-  if (relevant.some((event) => event.event_type === 'delivered' || event.event_type === 'delivery_failed')) return fail('delivery_already_final')
-  return { ok: true, code: 'durable_dispatch_authorized', fingerprint: fp, humanActorId: item.resolved_by, attemptKey: attempts[0].correlation_key }
 }
 
 // Finished lanes intentionally persist for human review. When a spawn is refused,

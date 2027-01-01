@@ -10,7 +10,6 @@ test('ordinary lanes receive one bounded room-only past-work search tool', () =>
   assert.match(bridge, /loadArchived\(room, 40\)/)
   assert.match(bridge, /await searchPastWorkWithJev\(\[\.\.\.records\.values\(\)\], args\?\.query \|\| '', \{ room, limit: args\?\.limit \}\)/)
   assert.match(bridge, /pastWorkSearchCount \|\| 0\) >= 3/)
-  assert.match(bridge, /\.\.\.\(!entry\.flowRole \? \[tool\(/)
 })
 
 test('published bridge package carries both new privacy boundaries', () => {

@@ -30,7 +30,7 @@ export const CODEX_COMMAND_MATRIX = Object.freeze([
   Object.freeze({ name: '/usage', surface: true, runtime: 'bridge+native', api: 'account/usage/read + account/rateLimits/read', reason: 'Reports lane usage plus redacted provider totals and limits.' }),
   Object.freeze({ name: '/credits', surface: true, runtime: 'native', api: 'account/rateLimits/read', reason: 'Reports balance/availability only; never account identity.' }),
   Object.freeze({ name: '/fast', surface: true, runtime: 'bridge+native', api: 'thread/start + turn/start serviceTier', reason: 'Shared speed control owns the per-lane service tier without changing global Codex config.' }),
-  Object.freeze({ name: '/review', surface: true, runtime: 'native', api: 'review/start', reason: 'Ordinary lanes only; Flow and reviewer structural restrictions win.' }),
+  Object.freeze({ name: '/review', surface: true, runtime: 'native', api: 'review/start', reason: 'Ordinary lanes only; reviewer structural restrictions win.' }),
 ])
 
 /**
@@ -43,7 +43,7 @@ export const CODEX_COMMAND_EXCLUSIONS = Object.freeze([
   'credentials, login/logout, identity, and account mutation',
   'thread archive/delete/fork/name/goal/rollback and hidden-agent controls',
   'MCP OAuth, filesystem, shell, and interactive command-exec protocol methods',
-  'detached review and review from Flow/reviewer lanes, because visible structural restrictions win',
+  'detached review and review from reviewer lanes, because visible structural restrictions win',
 ])
 
 export function isCodexCompactCommand(text) {

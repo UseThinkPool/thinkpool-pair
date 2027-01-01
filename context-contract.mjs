@@ -8,7 +8,6 @@ export const CONTEXT_OMISSIONS = Object.freeze(['raw_pty', 'credentials', 'absol
 export const CONTEXT_SOURCE_POLICY = Object.freeze([
   Object.freeze({ kind: 'current_user_turn', maxBytes: 8192 }),
   Object.freeze({ kind: 'room_now_delta', maxBytes: 4096 }),
-  Object.freeze({ kind: 'flow_slice_digest', maxBytes: 8192 }),
   Object.freeze({ kind: 'approved_human_response', maxBytes: 4096 }),
 ])
 

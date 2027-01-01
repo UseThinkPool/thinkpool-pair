@@ -123,7 +123,6 @@ import { hermesRequiredMcpTools, hermesRoleFor } from './hermes-policy.mjs'
 import { canonicalRoomFilePath, nativeImageCandidates, waitForNativeImages } from './codex-images.mjs'
 import { createManagedLaneWorktree, removeManagedLaneWorktree, gitHealth, fastForwardCheckout } from './lane-worktree.mjs'
 import { discoverRepoRoots, repoNames, resolveRepoChoice } from './repo-roots.mjs'
-import { branchContextFromResult, resolveBranchCheckpoint } from './branch-checkpoint.mjs'
 import { allowsCodePermissionRule } from './permission-rules.mjs'
 import { commandOnPath } from './agent-detect.mjs'
 import { agentVisibilityStates } from './agent-visibility.mjs'
@@ -143,15 +142,14 @@ const STRUCTURED_MODES = new Set(['default', 'acceptEdits', 'plan', 'review', 'b
 import { spawnedLaneModelFor, modelCatalogValues, codexSpawnModelFor, resolveHermesOpenModel, assertRuntimeModelCompatible } from './lane-models.mjs'
 import { stopAllPreviews } from './preview-runner.mjs'
 import { ViewportManager, createViewportTools, sharedViewportBrowser } from './viewport.mjs'
-import { durableDesignOutbox, migrateDesignOutbox, deleteDesignAssetDraft, designPrompt, designTranscript, materializeDesignAsset, refreshDesignSource, resolveManifestDesignSource, resolveManifestDisplaySource, restoreDesignSources, syncRealtimeAuth, validateDesignBatchRequest } from './design-edit.mjs'
+import { durableDesignOutbox, migrateDesignOutbox, deleteDesignAssetDraft, designPrompt, designSourceIssue, designTranscript, materializeDesignAsset, refreshDesignSource, resolveManifestDesignSource, resolveManifestDisplaySource, restoreDesignSources, syncRealtimeAuth, validateDesignBatchRequest } from './design-edit.mjs'
 // Public review receipts still ride the shared receipt module; the Dispatch verdict loop that
 // emitted them is gone (2026-12-16), so only the receipt-shape validator remains wired here.
-import { isFlowReviewReceipt } from './review-receipt.mjs'
 import { formatPastWorkSearch } from './past-work-search.mjs'
 import { formatJevSearchStatus, searchPastWorkWithJev } from './jev-search.mjs'
-import { reviewGateDecision } from './review-gate.mjs'
 import { inspectCatastrophicTool } from './catastrophic-command-guard.mjs'
 import { stopsBridgeOnTermExit, UPDATE_RESTART_EXIT_CODE } from './exit-policy.mjs'
+import { restoredReviewState } from './review-lane-policy.mjs'
 import { approveWorkers, isWorkerOpenTool, spawnedLaneDecision, WORKER_DECLINED_REASON } from './spawned-lane-policy.mjs'
 import { IMMUTABLE_REVIEW_READ_TOOL_EXTRAS, UNSANDBOXED_REVIEW_CHECK_TOOL_EXTRAS, readReviewFile, runReviewCheck } from './review-check.mjs'
 import { boundStructuredLog, STRUCTURED_LOG_BYTE_CAP } from './event-bounds.mjs'
@@ -159,7 +157,6 @@ import { CONVERSATION_INCLUDES, conversationIncludesFor, formatPeek, isSelfAlias
 import { SHARED_ROOMS_ONLY_NOTE } from './pair-bus.mjs'
 import { createStandalonePairResponder, standalonePairIdentity } from './direct-pair-room.mjs'
 import { autoContinueAllowed, dispatchPendingRecap, recoverInterruptedTurn, recoverMissingResumeOnce, sendInterruptedContinue, shouldAttemptNativeResume, supersedeInterruptedResume } from './interrupted-resume.mjs'
-import { supersedeDispatchLease } from './dispatch-lease.mjs'
 import { awaitingAnswer, backgroundWorkHolds, realtimeRecoveryDecision, turnInFlight } from './update-gate.mjs'
 import { saveSession, flushSession, deleteSession, loadAll, loadArchived, canResume, loadPtyId, savePtyId, loadNames, saveNames, appendDurableEvents, seedDurableEvents, readDurablePage, readDurableOldestSeq, searchDurableSessionEventsAsync, hasDurableArchive, safeTerminalId, servesHistoryPage, acknowledgePendingScheduledOutcome, commitRecordedScheduledOutcome, deletePendingScheduledOutcome, loadPendingScheduledOutcome, loadPendingScheduledOutcomes, savePendingScheduledOutcome } from './session-store.mjs'
 import { stampEvent, makeSeqCounter, maxSeq, seqable, capReplayEvents, chunkReplayEvents, boundEventForBroadcast, inlineImageBlocks, ImageEventQueue, imageQueueConfig, uploadCodeImage as uploadCodeImageRequest, appendCurrentPersonRequest, buildCheckpointFromLog, buildRecapFromLog, resolveCheckpointCarry, resolveIdleRestoreCarry, RECAP_CAP, trimmedBeforeSeq, firstSeq } from './event-id.mjs'
@@ -243,11 +240,11 @@ const PROFILE_HINT_WAIT_MS = 1500
 const profileOfferStore = createProfileOfferStore()
 // Single predicate for where the profile tools exist; the Hermes exact tool
 // inventory requests them under the same condition.
-const personalProfileToolsAvailable = (entry) => !!entry && !entry.flowRole && entry.sliceType !== 'review' && !isScheduledBackgroundRuntime(entry)
+const personalProfileToolsAvailable = (entry) => !!entry && entry.sliceType !== 'review' && !isScheduledBackgroundRuntime(entry)
 // propose_profile is narrower still: plain owner-authored lanes only. Plan mode,
-// Flow, review, and scheduled lanes can read the profile, not propose edits.
+// Review and scheduled lanes can read the profile, not propose edits.
 const profileProposalLaneEligible = (entry) => !!entry && personalProfileToolsAvailable(entry)
-  && entry.mode !== 'plan' && !entry.flowSessionId && !entry.flowTaskKey && !entry.spawnedBy
+  && entry.mode !== 'plan' && !entry.spawnedBy
 // Personal terminal: an ordinary Claude lane in an Assistant room, unless a
 // person chose a repository for it with /repo (or a repo-bound opener).
 // Read from the last known room state; unknown state keeps the coding lane.
@@ -665,7 +662,7 @@ function learnedReservedNames (repoRoot) {
   try { for (const name of fs.readdirSync(path.join(os.homedir(), '.claude', 'skills'))) names.add(name) } catch { /* no host skills */ }
   return [...names].filter(Boolean).map((name) => String(name).toLowerCase())
 }
-const learnedLaneEligible = (entry) => learnedSkillsEligible({ runtime: entry?.runtime, flowRole: entry?.flowRole, sliceType: entry?.sliceType, scheduled: isScheduledBackgroundRuntime(entry) })
+const learnedLaneEligible = (entry) => learnedSkillsEligible({ runtime: entry?.runtime, sliceType: entry?.sliceType, scheduled: isScheduledBackgroundRuntime(entry) })
 // Every Claude lane gets the store-write guard; only eligible lanes in rooms with
 // learned skills switched on also receive a plugin, materialized when the lane's
 // query actually starts (claude-session resolves the function) so restored and
@@ -1049,7 +1046,7 @@ async function refreshOwnerPlan() {
 // Anon bridges (no token) skip — the client reap covers them, as it does old bridges (#205
 // is kept as-is). Idempotent: a fast client tab may reap first (204 / 0 rows is fine).
 // Best-effort: any failure is swallowed and the client reap remains the fallback.
-// Suppressed while shuttingDown — a late cleanupFlowLanes timer firing during teardown /
+// Suppressed while shuttingDown — a late timer firing during teardown /
 // stand-down / restart must NOT delete rows: dormant lanes across a restart are the feature.
 // Thin wrapper: close over the bridge's LIVE state (codeAuthToken + shuttingDown are
 // reassigned over the process life, so read them at call time) and delegate to the
@@ -2087,7 +2084,7 @@ const announce = () => {
       // laneStatusOf: authoritative busy/idle + last-action timestamp/age +
       // STUCK/BLOCKED alert. The bridge owns the turn and permission state, so
       // every roster consumer reads one status instead of reconstructing it.
-      ...[...roomVisibleSessions().entries()].map(([id, s]) => ({ id, cmd: s.cmd, kind: 'structured', runtime: s.runtime || 'claude', alive: true, closeToken: s.closeToken, ...laneStatusOf(s), turnRev: Number(s._turnRev) || 0, ...(laneBusyOf(s) && s._turnStart ? { turnStartedAt: s._turnStart } : {}), ...(s.compactingAt ? { compactingAt: s.compactingAt } : {}), ...(!laneBusyOf(s) && Number(s._settledTurnRev) > 0 && Number(s._settledTurnRev) === Number(s._turnRev) ? { settledTurnRev: Number(s._settledTurnRev), turnSettledAt: Number(s._turnSettledAt) || undefined } : {}), hasTranscript: s.log.length > 0, commands: s.commands, mode: s.mode || undefined, effort: s.effort || undefined, name: termNames[id] || undefined, model: s.model || undefined, capabilities: { ...structuredRuntimeMetadata(s.runtime || 'claude'), modes: structuredModesForLane(s.runtime || 'claude', s), efforts: reasoningEffortsForLane(s.runtime || 'claude', s) }, ...(s.runtime === 'codex' ? { approvalPolicy: codexConfigForMode(s.mode).approvalPolicy, models: s.models || [], serviceTier: s.serviceTier || undefined, canSteer: s.session?.canSteer ?? false } : s.runtime === 'hermes' || s.runtime === 'antigravity' ? { models: s.models || [], canSteer: s.session?.canSteer ?? false } : s.runtime === 'claude' ? { serviceTier: s.serviceTier || undefined, canSteer: s.session?.canSteer ?? false, supportsFastMode: s.session?.supportsFastMode === true } : {}), ...(s.archiveOldestSeq != null ? { oldestSeq: s.archiveOldestSeq } : {}), ...(s.spawnedBy ? { spawned: true, spawnedBy: s.spawnedBy } : {}), ...(s.sideParent ? { sideParent: s.sideParent, sideTask: s.sideTask || undefined, sideHandback: !!s.sideHandback } : {}), ...(s.branchLineage ? { branchParent: s.branchLineage.parentTerminalId, branchResultCid: s.branchLineage.resultCid, branchSourceSha: s.branchLineage.sourceSha } : {}), ...(s.flowSessionId ? { flowId: s.flowSessionId, flowRole: s.flowTaskKey ? 'lane' : 'conductor' } : {}),
+      ...[...roomVisibleSessions().entries()].map(([id, s]) => ({ id, cmd: s.cmd, kind: 'structured', runtime: s.runtime || 'claude', alive: true, closeToken: s.closeToken, ...laneStatusOf(s), turnRev: Number(s._turnRev) || 0, ...(laneBusyOf(s) && s._turnStart ? { turnStartedAt: s._turnStart } : {}), ...(s.compactingAt ? { compactingAt: s.compactingAt } : {}), ...(!laneBusyOf(s) && Number(s._settledTurnRev) > 0 && Number(s._settledTurnRev) === Number(s._turnRev) ? { settledTurnRev: Number(s._settledTurnRev), turnSettledAt: Number(s._turnSettledAt) || undefined } : {}), hasTranscript: s.log.length > 0, commands: s.commands, mode: s.mode || undefined, effort: s.effort || undefined, name: termNames[id] || undefined, model: s.model || undefined, capabilities: { ...structuredRuntimeMetadata(s.runtime || 'claude'), modes: structuredModesForLane(s.runtime || 'claude', s), efforts: reasoningEffortsForLane(s.runtime || 'claude', s) }, ...(s.runtime === 'codex' ? { approvalPolicy: codexConfigForMode(s.mode).approvalPolicy, models: s.models || [], serviceTier: s.serviceTier || undefined, canSteer: s.session?.canSteer ?? false } : s.runtime === 'hermes' || s.runtime === 'antigravity' ? { models: s.models || [], canSteer: s.session?.canSteer ?? false } : s.runtime === 'claude' ? { serviceTier: s.serviceTier || undefined, canSteer: s.session?.canSteer ?? false, supportsFastMode: s.session?.supportsFastMode === true } : {}), ...(s.archiveOldestSeq != null ? { oldestSeq: s.archiveOldestSeq } : {}), ...(s.spawnedBy ? { spawned: true, spawnedBy: s.spawnedBy } : {}), ...(s.sideParent ? { sideParent: s.sideParent, sideTask: s.sideTask || undefined, sideHandback: !!s.sideHandback } : {}),
         // provider: the registered LLM-provider this lane runs on, NAME-ONLY {id,name}
         // (NEVER the key or baseUrl). Additive; older clients ignore it. Omitted for the
         // built-in/default Claude path (no badge). Makes the lane's provider badge +
@@ -2387,8 +2384,6 @@ const releaseRejectedColdStart = (entry, admission) => {
 
 const isReviewableSpawnedWorker = (entry) => !!(
   entry?.spawnedBy
-  && !String(entry.spawnedBy).startsWith('flow:')
-  && !entry.flowSessionId
 )
 
 const hasActiveOwnedLane = (entry) => [...sessions.values()].some((child) => (
@@ -2931,11 +2926,11 @@ async function pumpDesign(term) {
 // landed in *is* its provenance. (Before: a per-room outbox + a "first session
 // in the Map" guess meant closing the generating terminal moved the cards to
 // whatever terminal was now first — they leaked into Terminal 1.)
-const writeMockupReceipt = (box, slug, ok, status) => {
+const writeMockupReceipt = (box, slug, ok, status, editIssue = null) => {
   try {
     const rc = path.join(box, `${slug}.receipt.json`)
     const tmp = `${rc}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify({ ok, status, ts: Date.now() }))
+    fs.writeFileSync(tmp, JSON.stringify({ ok, status, ts: Date.now(), ...(editIssue ? { editable: false, reason: editIssue } : {}) }))
     fs.renameSync(tmp, rc)
   } catch { /* receipts are best-effort */ }
 }
@@ -2970,6 +2965,11 @@ const handleManifest = async ({ box, term, trustedDesignSource = false, slug, m 
   const producer = trustedDesignSource ? sessions.get(term) : null
   const designRecord = producer
     ? resolveManifestDesignSource(m, producer.cwd || process.cwd(), { box })
+    : null
+  // A card that lost its editable source still posts, but never silently: the
+  // receipt tells the lane, and the room card says it is view only.
+  const editIssue = producer && !designRecord
+    ? designSourceIssue(m, producer.cwd || process.cwd(), { box }) || 'the editable source could not be verified'
     : null
   const displaySource = designRecord
     ? resolveManifestDisplaySource(m, designRecord, { box })
@@ -3072,8 +3072,8 @@ const handleManifest = async ({ box, term, trustedDesignSource = false, slug, m 
       }
     }
     bcast('code-event', { term, evt: artifact })
-    writeMockupReceipt(box, slug, true, 200)
-    process.stderr.write(`\n  ◆ mockup "${m.title || m.slug}" pushed to the room.\n`)
+    writeMockupReceipt(box, slug, true, 200, editIssue)
+    process.stderr.write(`\n  ◆ mockup "${m.title || m.slug}" pushed to the room${editIssue ? `, VIEW ONLY: ${editIssue}` : ''}.\n`)
   } catch (e) {
     writeMockupReceipt(box, slug, false, 'error')
     process.stderr.write(`\n  ◇ mockup "${m.slug}" send failed: ${e?.message || e}\n`)
@@ -3092,7 +3092,9 @@ function receiveManifest(box, file, term, trustedDesignSource = false) {
     : `authored:${item.m.slug}`
   const accepted = mockupDeliveries.enqueue(term, item, { active, key: deliveryKey })
   if (accepted.queued) {
-    writeMockupReceipt(box, item.slug, true, 'queued')
+    writeMockupReceipt(box, item.slug, true, 'queued', trustedDesignSource && lane
+      ? designSourceIssue(item.m, lane.cwd || process.cwd(), { box })
+      : null)
     process.stderr.write(`\n  ◆ mockup "${item.m.title || item.m.slug}" ready — ${accepted.replaced ? 'replaced an earlier queued render' : 'queued after the final response'}.\n`)
   } else {
     accepted.delivery.catch(() => {})
@@ -3509,23 +3511,23 @@ function worktreeSnapshot(cwd) {
 // relay STRUCTURED events. onEvent → broadcast `code-event` + print locally +
 // persist to the host file; tool calls round-trip through the perm card; the
 // rolling log replays to joiners and survives bridge restarts (session-store).
-function openStructured({ id, runtime = 'claude', model, models, serviceTier, effort, resume, log, commands, mode, spawnedBy, spawnDepth, cascadeRole, cascade, workerSettled, hop, sideParent, sideTask, branchLineage, pendingSideContexts, sideContextsInFlight, sideContextsInFlightPreface = null, sideHandback, sideHandbackRestart = false, sideContextsHold = false, workersApproved = false, recoveringInterruptedTurn = false, pendingWorkerCompletions, workerCompletionsInFlight, rolePrompt, sliceType, flowSessionId, flowTaskKey, flowTaskContract, flowRole, flowReviewTarget, flowReviewTargets, flowReviewSnapshots, flowReviewRound, flowReviewConclusion, dispatchBaseSha, revertTarget, cwd, managedWorktree, repoRoot, reviewSliceRoots, openedAt, defer, provider, carryRecap, carryCheckpoint, lastUsage, receivedTurnCids, commandJournal, mcpFlight, scheduleRunId, scheduleDeadlineAt, scheduleOutcomeRecorded, scheduleAdmissionLease, suppressInitialAnnounce = false, initialTaskPending = false }) {
+function openStructured({ id, runtime = 'claude', model, models, serviceTier, effort, resume, log, commands, mode, spawnedBy, spawnDepth, cascadeRole, cascade, workerSettled, hop, sideParent, sideTask, pendingSideContexts, sideContextsInFlight, sideContextsInFlightPreface = null, sideHandback, sideHandbackRestart = false, sideContextsHold = false, workersApproved = false, recoveringInterruptedTurn = false, pendingWorkerCompletions, workerCompletionsInFlight, rolePrompt, sliceType, reviewSnapshots, cwd, managedWorktree, repoRoot, openedAt, defer, provider, carryRecap, carryCheckpoint, lastUsage, receivedTurnCids, commandJournal, mcpFlight, scheduleRunId, scheduleDeadlineAt, scheduleOutcomeRecorded, scheduleAdmissionLease, suppressInitialAnnounce = false, initialTaskPending = false }) {
   if (sessions.has(id)) return
   runtime = structuredRuntimeMetadata(runtime) ? runtime : 'claude'
-  if (!structuredRuntimeRoleSupported(runtime, { flowRole: flowRole || (flowSessionId ? (flowTaskKey ? 'builder' : 'conductor') : null), sliceType })) {
+  if (!structuredRuntimeRoleSupported(runtime, { sliceType })) {
     throw new Error(`Structured runtime role rejected: ${runtime}`)
   }
   // Fail closed before exposing a native lane if its bridge semantic contract
   // was removed or mismatched. This does not replace native tool transports.
   const runtimeContract = admitRuntimeCapability({ runtime, capabilityId: 'terminal_interrupt', input: {} })
   if (!runtimeContract.ok) throw new TypeError(`Structured runtime contract rejected: ${runtimeContract.code}`)
-  mode = structuredModeForSlice(runtime, { mode, sliceType, flowRole })
+  mode = structuredModeForSlice(runtime, { mode, sliceType })
   // No explicit mode → a sensible default per runtime (see defaultModeForRuntime):
   // codex → bypassPermissions, so a freshly-opened codex terminal can fetch /
   // advance / ship instead of hitting the no-network wall; claude → bypassPermissions
   // too (owner decision 2026-09-26: Claude gets the same full host control as Codex).
   // Only fires when no mode was passed — a person's pick, a resume (persisted
-  // entry.mode), a flow lane, and spawn_terminal (always bypassPermissions) all
+  // entry.mode) and spawn_terminal (always bypassPermissions) both
   // pass an explicit mode and skip this.
   mode = STRUCTURED_MODES.has(mode) && structuredRuntimeSupportsMode(runtime, mode) ? mode : defaultStructuredMode(runtime)
   assertRuntimeModelCompatible({ runtime, provider, model })
@@ -3566,7 +3568,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
   // spawnDepth; infer only the first level from their ownership marker.
   const structuralDepth = Number.isInteger(spawnDepth) && spawnDepth >= 0
     ? spawnDepth
-    : (sideParent || (spawnedBy && !String(spawnedBy).startsWith('flow:')) ? 1 : 0)
+    : (sideParent || spawnedBy ? 1 : 0)
   const initialHop = Number.isInteger(hop) && hop >= 0 ? hop : structuralDepth
   // spawnedBy: set when this lane was Dispatched (spawn_terminal). Restored from the
   // session store so the Ensemble flag survives a bridge restart (else a respin
@@ -3603,19 +3605,9 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       : (!provider || provider === 'anthropic')
       ? (laneModel || null)
       : (laneModel || providerNameMap()[provider] || provider),
-    provider: provider || null, spawnedBy: spawnedBy || undefined, spawnDepth: structuralDepth, cascadeRole: cascadeRole === 'conductor' || cascadeRole === 'worker' ? cascadeRole : null, cascade: normalizeCascadeMetadata(cascade), workerSettled: workerSettled === true && !!spawnedBy && !String(spawnedBy).startsWith('flow:'), hop: initialHop, sideParent: sideParent || undefined, sideTask: sideTask || undefined, scheduleRunId: scheduleRunId || null, scheduleDeadlineAt: Number.isFinite(Number(scheduleDeadlineAt)) ? Number(scheduleDeadlineAt) : null, scheduleOutcomeRecorded: scheduleOutcomeRecorded === true, scheduleOutcomePending: restoredScheduleOutcome, scheduleAdmissionLease: scheduleAdmissionLease || null, pendingSideContexts: [], sideContextsInFlight: [], sideContextsHold: sideContextsHold === true, workersApproved: workersApproved === true, _sideContextTurnOutput: false, sideContextsInFlightPreface: normalizeSideContextPreface(sideContextsInFlightPreface), pendingWorkerCompletions: Array.isArray(pendingWorkerCompletions) ? pendingWorkerCompletions.filter((item) => item?.workerId && Number(item?.turnRev) > 0).slice(-24) : [], workerCompletionsInFlight: Array.isArray(workerCompletionsInFlight) ? workerCompletionsInFlight.filter((item) => item?.workerId && Number(item?.turnRev) > 0).slice(-24) : [], flowSessionId: flowSessionId || null, flowTaskKey: flowTaskKey || null, cwd: cwd || null, managedWorktree: managedWorktree || null,
+    provider: provider || null, spawnedBy: spawnedBy || undefined, spawnDepth: structuralDepth, cascadeRole: cascadeRole === 'conductor' || cascadeRole === 'worker' ? cascadeRole : null, cascade: normalizeCascadeMetadata(cascade), workerSettled: workerSettled === true && !!spawnedBy, hop: initialHop, sideParent: sideParent || undefined, sideTask: sideTask || undefined, scheduleRunId: scheduleRunId || null, scheduleDeadlineAt: Number.isFinite(Number(scheduleDeadlineAt)) ? Number(scheduleDeadlineAt) : null, scheduleOutcomeRecorded: scheduleOutcomeRecorded === true, scheduleOutcomePending: restoredScheduleOutcome, scheduleAdmissionLease: scheduleAdmissionLease || null, pendingSideContexts: [], sideContextsInFlight: [], sideContextsHold: sideContextsHold === true, workersApproved: workersApproved === true, _sideContextTurnOutput: false, sideContextsInFlightPreface: normalizeSideContextPreface(sideContextsInFlightPreface), pendingWorkerCompletions: Array.isArray(pendingWorkerCompletions) ? pendingWorkerCompletions.filter((item) => item?.workerId && Number(item?.turnRev) > 0).slice(-24) : [], workerCompletionsInFlight: Array.isArray(workerCompletionsInFlight) ? workerCompletionsInFlight.filter((item) => item?.workerId && Number(item?.turnRev) > 0).slice(-24) : [], cwd: cwd || null, managedWorktree: managedWorktree || null,
     sliceType: sliceType === 'review' ? 'review' : null,
-    flowRole: flowRole || (flowSessionId ? (flowTaskKey ? ((flowReviewTargets?.length || reviewSliceRoots?.length) ? 'reviewer' : 'builder') : 'conductor') : null),
-    flowReviewTarget: flowReviewTarget || null,
-    flowReviewTargets: Array.isArray(flowReviewTargets) && flowReviewTargets.length ? flowReviewTargets.filter(Boolean) : (flowReviewTarget ? [flowReviewTarget] : []),
-    flowReviewSnapshots: Array.isArray(flowReviewSnapshots) ? flowReviewSnapshots.filter((item) => item?.taskKey && item?.sha && item?.cwd) : [],
-    flowReviewRound: Number.isInteger(flowReviewRound) && flowReviewRound >= 0 ? flowReviewRound : 0,
-    branchLineage: branchLineage?.parentTerminalId && branchLineage?.resultCid && branchLineage?.sourceSha ? branchLineage : null,
-    flowReviewConclusion: flowReviewConclusion?.taskKey && ['pass', 'reject', 'surface'].includes(flowReviewConclusion?.action) && isFlowReviewReceipt(flowReviewConclusion?.receipt)
-      ? { taskKey: flowReviewConclusion.taskKey, action: flowReviewConclusion.action, round: flowReviewConclusion.round, receipt: flowReviewConclusion.receipt }
-      : null,
-    dispatchBaseSha: dispatchBaseSha || null,
-    revertTarget: revertTarget || null,
+    reviewSnapshots: Array.isArray(reviewSnapshots) ? reviewSnapshots.filter((item) => item?.taskKey && item?.sha && item?.cwd) : [],
     // Stable creation order — persisted so a bridge restart restores tabs in the SAME
     // order (not readdir/filesystem order). Legacy recs (no openedAt) derive it from the
     // first transcript event ts, so even the first post-fix restart is ordered right.
@@ -3653,7 +3645,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
   }
   // Slice 3 — a permission card left unanswered past the grace window pushes
   // "<lane> — needs you: <what>"; answering it anywhere retracts the banner
-  // everywhere. Worker/flow lanes are excluded at arm() time (isUserFacingLane).
+  // everywhere. Worker lanes are excluded at arm() time (isUserFacingLane).
   entry.permNotifier = createPermNotifier({
     // The in-app rail gets the card immediately. OS push keeps the 20s grace:
     // the later push-eligible row shares permissionId, so the browser dedupes it
@@ -3667,18 +3659,13 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
   // an old seq, which is what keeps the between-turns restart dup-free (see
   // event-id.mjs + src/pages/code/seqDedup.js). pushLog() is the single stamp point.
   entry.seq = makeSeqCounter(maxSeq(entry.log))
-  entry.rolePrompt = rolePrompt || null   // FL-M6 — persisted so a bridge restart restores the flow role prompt
-  entry.flowTaskContract = flowTaskContract && typeof flowTaskContract === 'object' ? flowTaskContract : null
+  entry.rolePrompt = rolePrompt || null   // persisted so a bridge restart restores the Side role prompt
   // lastUsage — the terminal's most recent usage/ctx meter. Persisted (sessionData) +
   // restored so a bridge restart can re-emit it on replay: usage is chrome (kept out of
   // the replayed transcript log), so without this a (re)joiner sees "—" for context until
   // the terminal's next turn. correctContext nulls ctx for models whose true window we
   // can't determine; those restore a null ctx and replay nothing (no misleading %).
   entry.lastUsage = lastUsage || null
-  // S5 (slice 1b) — a REVIEW lane's write-block scope: the worktree root(s) of the slice(s)
-  // it reviews (its deps). Persisted so a bridge restart re-arms the structural gate. Empty/
-  // absent on builder lanes → reviewGate stays null → builder toolset UNCHANGED.
-  entry.reviewSliceRoots = Array.isArray(reviewSliceRoots) ? reviewSliceRoots.filter(Boolean) : []
   // Identity for the durable archive — pushLog appends every new transcript event to
   // <room>/<id>.events.jsonl keyed off these. Seed the archive once from the restored
   // (≤2000) log so the retained window is immediately pageable; no-op if it already
@@ -3732,16 +3719,11 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
   if (entry.log.length) process.stderr.write(`\n  ◆ restored ${entry.log.length} prior events (${id.slice(0, 8)})${resume ? ' + resuming live context' : ''}.\n`)
   // Persist the permission mode alongside the transcript so a bridge restart
   // restores the session in the SAME mode (a bypass room stays bypass on resume).
-  // FL-M6 — persist the flow context so a bridge restart restores a lane's identity. Without
-  // flowSessionId/flowTaskKey a restored lane can't mark done + the conductor loses its
-  // subagent-block; without cwd it runs outside its worktree; without rolePrompt it loses its
-  // Flow role. blockSubagents / onLaneDone / onReviewVerdict / onSubmitPlan all derive from
-  // these, so restoring them restores the whole behavior.
   // model: persist the terminal's active model so a /model switch SURVIVES a bridge
   // restart. Without this, sessionData omitted it → on restart the resumed session
   // re-launched on the host default (Opus) regardless of the last switch, and the
   // switch looked like it "never changed the model" (Max 2026-07-02). Restored below.
-  const sessionData = () => ({ sessionId: entry.session?.sessionId || null, runtime: entry.runtime, log: entry.log, commands: entry.commands, mode: entry.mode, effort: entry.effort, serviceTier: entry.serviceTier, model: entry.model || null, models: entry.runtime === 'hermes' || entry.runtime === 'antigravity' ? (entry.models || []) : undefined, provider: entry.provider || null, spawnedBy: entry.spawnedBy, spawnDepth: entry.spawnDepth || 0, cascadeRole: entry.cascadeRole || null, cascade: entry.cascade || null, workerSettled: entry.workerSettled === true, hop: entry.hop || 0, sideParent: entry.sideParent, sideTask: entry.sideTask, branchLineage: entry.branchLineage, scheduleRunId: entry.scheduleRunId || null, scheduleDeadlineAt: entry.scheduleDeadlineAt || null, scheduleOutcomeRecorded: entry.scheduleOutcomeRecorded === true, scheduleAdmissionLease: entry.scheduleAdmissionLease || null, pendingSideContexts: entry.pendingSideContexts, sideContextsInFlight: entry.sideContextsInFlight, sideContextsInFlightPreface: entry.sideContextsInFlightPreface || null, sideContextsHold: entry.sideContextsHold === true, workersApproved: entry.workersApproved === true, sideHandback: entry.sideHandback ? { parentId: entry.sideHandback.parentId, by: entry.sideHandback.by || 'A room member', afterSeq: Number(entry.sideHandback.afterSeq) || 0, turnRev: Number(entry.sideHandback.turnRev) || 0 } : null, pendingWorkerCompletions: entry.pendingWorkerCompletions, workerCompletionsInFlight: entry.workerCompletionsInFlight, sliceType: entry.sliceType, flowSessionId: entry.flowSessionId, flowTaskKey: entry.flowTaskKey, flowTaskContract: entry.flowTaskContract, flowRole: entry.flowRole || null, flowReviewTargets: entry.flowReviewTargets || [], flowReviewSnapshots: entry.flowReviewSnapshots || [], flowReviewRound: entry.flowReviewRound || 0, flowReviewConclusion: entry.flowReviewConclusion, dispatchBaseSha: entry.dispatchBaseSha || null, cwd: entry.cwd, managedWorktree: entry.managedWorktree, repoRoot: entry.repoRoot || null, rolePrompt: entry.rolePrompt, flowReviewTarget: entry.flowReviewTarget || null, revertTarget: entry.revertTarget || null, reviewSliceRoots: entry.reviewSliceRoots || [], openedAt: entry.openedAt || null, lastUsage: entry.lastUsage || null, carryRecap: entry.pendingRecap || null, carryCheckpoint: entry.pendingCheckpoint || null, receivedTurnCids: [...entry.receivedTurnCids].slice(-1000), commandJournal: entry.commandJournal, mcpFlight: entry.mcpFlight, closeReceipt: entry.closeReceipt || null })
+  const sessionData = () => ({ sessionId: entry.session?.sessionId || null, runtime: entry.runtime, log: entry.log, commands: entry.commands, mode: entry.mode, effort: entry.effort, serviceTier: entry.serviceTier, model: entry.model || null, models: entry.runtime === 'hermes' || entry.runtime === 'antigravity' ? (entry.models || []) : undefined, provider: entry.provider || null, spawnedBy: entry.spawnedBy, spawnDepth: entry.spawnDepth || 0, cascadeRole: entry.cascadeRole || null, cascade: entry.cascade || null, workerSettled: entry.workerSettled === true, hop: entry.hop || 0, sideParent: entry.sideParent, sideTask: entry.sideTask, scheduleRunId: entry.scheduleRunId || null, scheduleDeadlineAt: entry.scheduleDeadlineAt || null, scheduleOutcomeRecorded: entry.scheduleOutcomeRecorded === true, scheduleAdmissionLease: entry.scheduleAdmissionLease || null, pendingSideContexts: entry.pendingSideContexts, sideContextsInFlight: entry.sideContextsInFlight, sideContextsInFlightPreface: entry.sideContextsInFlightPreface || null, sideContextsHold: entry.sideContextsHold === true, workersApproved: entry.workersApproved === true, sideHandback: entry.sideHandback ? { parentId: entry.sideHandback.parentId, by: entry.sideHandback.by || 'A room member', afterSeq: Number(entry.sideHandback.afterSeq) || 0, turnRev: Number(entry.sideHandback.turnRev) || 0 } : null, pendingWorkerCompletions: entry.pendingWorkerCompletions, workerCompletionsInFlight: entry.workerCompletionsInFlight, sliceType: entry.sliceType, reviewSnapshots: entry.reviewSnapshots || [], cwd: entry.cwd, managedWorktree: entry.managedWorktree, repoRoot: entry.repoRoot || null, rolePrompt: entry.rolePrompt, openedAt: entry.openedAt || null, lastUsage: entry.lastUsage || null, carryRecap: entry.pendingRecap || null, carryCheckpoint: entry.pendingCheckpoint || null, receivedTurnCids: [...entry.receivedTurnCids].slice(-1000), commandJournal: entry.commandJournal, mcpFlight: entry.mcpFlight, closeReceipt: entry.closeReceipt || null })
   const persist = () => saveSession(room, id, sessionData())
   // Synchronous flush of this session's record. Used on open (so a brand-new session
   // has a file under its id BEFORE its first event — surviving a restart inside the
@@ -3772,12 +3754,6 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     }
     entry.flush()
   }
-  if (entry.flowReviewConclusion?.receipt && !entry.log.some((event) => event?.cid === entry.flowReviewConclusion.receipt.cid)) {
-    const restoredReceipt = { ...entry.flowReviewConclusion.receipt }
-    pushLog(entry, restoredReceipt)
-    bcast('code-event', { term: id, evt: restoredReceipt })
-    entry.flush()
-  }
   if (entry.scheduleOutcomeRecorded && entry.scheduleAdmissionLease) {
     void releaseScheduledAdmissionForEntry(entry).then((released) => {
       if (released) entry.flush?.()
@@ -3785,9 +3761,9 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
   }
   // Main-terminal creation and Ensemble dispatch are different capabilities.
   // A main terminal (human-opened or agent-opened via open_main_terminal) may
-  // dispatch workers. A spawned/Side/Flow lane can never elevate itself or a
+  // dispatch workers. A spawned/Side lane can never elevate itself or a
   // child into a conductor merely by wording its task that way.
-  const isIndependentMain = !entry.spawnedBy && !entry.sideParent && !entry.flowRole && (entry.spawnDepth || 0) === 0
+  const isIndependentMain = !entry.spawnedBy && !entry.sideParent && (entry.spawnDepth || 0) === 0
   const canOpenMainConductor = isIndependentMain && entry.cascadeRole !== 'conductor'
   const canSpawnWorkers = isIndependentMain
   const registeredProviderChoices = () => providerChoiceLabels(announceProviders())
@@ -4173,7 +4149,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       return entry.profileTurnCounts
     }
     // Without the scheduler a saved schedule would never run, so the tools stay hidden too.
-    const automationToolsAvailable = scheduledRunsEnabled() && !entry.flowRole && entry.sliceType !== 'review' && !isScheduledBackgroundRuntime(entry)
+    const automationToolsAvailable = scheduledRunsEnabled() && entry.sliceType !== 'review' && !isScheduledBackgroundRuntime(entry)
     const automationClient = () => createBridgeAutomationsClient({
       supabaseUrl: SUPABASE_URL,
       anonKey: SUPABASE_ANON,
@@ -4197,13 +4173,13 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     name: 'thinkpool',
     version: '1.0.0',
     tools: [
-      ...(!entry.flowRole && entry.sliceType !== 'review' ? [tool(
+      ...(entry.sliceType !== 'review' ? [tool(
         'read_mcp_flight_recorder',
         'Read the privacy-filtered MCP flight recorder for THIS terminal. Use it to diagnose a tool path or audit recent MCP activity. It reports only tool identity, timing, outcome, byte counts, and coarse token estimates; it never records or returns arguments, result bodies, prompts, secrets, or host paths.',
         { limit: z.number().int().min(1).max(100).optional().describe('maximum recent calls to return (default 40)') },
         async (args) => ({ content: [{ type: 'text', text: formatMcpFlight(entry.mcpFlight, { limit: args?.limit }) }] }),
       )] : []),
-      ...(!entry.flowRole && entry.sliceType !== 'review' ? [tool(
+      ...(entry.sliceType !== 'review' ? [tool(
         'attach_file',
         'Attach one generated file from THIS terminal workspace to the current thinkpool room. Use this whenever a person needs to open or download a PDF, document, spreadsheet, archive, or other generated file. The bridge validates workspace containment, uploads at most 25 MB, records a room file event, and deduplicates identical bytes. A receipt confirms upload/event recording, not a visible or openable chip. Verify mobile access using the existing thinkpool session; private GitHub and host paths are not delivery fallbacks.',
         {
@@ -4318,7 +4294,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           async (args) => automationContent((client) => client.delete(args.scheduleId, args.confirmTitle), { mutation: true }),
         ),
       ] : []),
-      ...(runtime === 'hermes' && hermesRoleFor({ flowRole: entry.flowRole, sliceType: entry.sliceType }) === 'ordinary' ? [tool(
+      ...(runtime === 'hermes' && hermesRoleFor({ sliceType: entry.sliceType }) === 'ordinary' ? [tool(
         'request_user_input',
         'Ask the people in this thinkpool room one to three multiple-choice questions and wait for their answer. Use this for choices that genuinely block useful progress. Each question needs two or three mutually exclusive options; a free-text answer remains available in the room card.',
         {
@@ -4404,7 +4380,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           }
           if (args?.history === 'conversation' && target) {
             const title = `Terminal ${target.ref}${target.name ? ` · "${target.name}"` : ''}${target.id === id ? ' (current terminal)' : ''}`
-            const included = conversationIncludesFor(args?.include, { reviewer: entry.sliceType === 'review' || entry.flowRole === 'reviewer' })
+            const included = conversationIncludesFor(args?.include, { reviewer: entry.sliceType === 'review' })
             const text = target.kind === 'agent'
               ? readConversationHistory({ readPage: (beforeSeq, limit) => readDurablePage(room, target.id, beforeSeq, limit), targetLog: targetEntry?.log, before: args?.before, title, ...included, cwd: targetEntry?.cwd })
               : `${title} is a plain shell; history "conversation" applies to agent terminals. Use lines instead.`
@@ -4415,9 +4391,9 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           return { content: [{ type: 'text', text }] }
         },
       ),
-      ...(!entry.flowRole ? [tool(
+      tool(
         'search_past_work',
-        'Search bounded saved terminal work from THIS thinkpool room. Returns privacy-filtered excerpts for prior decisions, failed attempts, commands, checks, and Dispatch receipts. Every hit cites the room, terminal, date, and event sequence. It never searches another room, exposes prompts or host paths, or changes state.',
+        'Search bounded saved terminal work from THIS thinkpool room. Returns privacy-filtered excerpts for prior decisions, failed attempts, commands, and checks. Every hit cites the room, terminal, date, and event sequence. It never searches another room, exposes prompts or host paths, or changes state.',
         {
           query: z.string().min(2).max(160).describe('specific terms from the prior decision, failure, command, check, or feature'),
           limit: z.number().int().min(1).max(8).optional().describe('maximum cited hits; default 8'),
@@ -4452,8 +4428,8 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           }
           return { content: [{ type: 'text', text: formatPastWorkSearch(results.results, args?.query || '') + formatJevSearchStatus(results) }] }
         },
-      )] : []),
-      ...(!entry.flowRole && entry.sliceType !== 'review' ? [
+      ),
+      ...(entry.sliceType !== 'review' ? [
         tool(
           'list_briefs',
           'List saved Briefs from the account notebook. Available only when the current human turn was durably authored by the Brief owner. Results are bounded, read-only context and never authorize work.',
@@ -4541,7 +4517,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       ...(personalProfileToolsAvailable(entry) && advertiseProfileOffers ? [
         tool(
           'propose_profile',
-          `Offer one slow-changing fact about the owner for the owner to confirm with a Remember this? card after this turn. Use this when you notice a fact yourself; when the owner explicitly asks you to remember, change, or forget something, use update_profile instead. Nothing is written unless the owner taps Remember. One fact per call, in the fitting section (${PROFILE_SECTION_EXAMPLES}). ${PROFILE_DURABILITY_RULE} \`reason\` is required: why this will still be true in about six months; it is stored in profile history. Available only in Assistant rooms, on an owner-authored turn in an ordinary lane; plan mode, Flow, review, and scheduled lanes cannot propose.`,
+          `Offer one slow-changing fact about the owner for the owner to confirm with a Remember this? card after this turn. Use this when you notice a fact yourself; when the owner explicitly asks you to remember, change, or forget something, use update_profile instead. Nothing is written unless the owner taps Remember. One fact per call, in the fitting section (${PROFILE_SECTION_EXAMPLES}). ${PROFILE_DURABILITY_RULE} \`reason\` is required: why this will still be true in about six months; it is stored in profile history. Available only in Assistant rooms, on an owner-authored turn in an ordinary lane; plan mode, review, and scheduled lanes cannot propose.`,
           {
             section: z.string().min(1).max(80).describe(`section heading, for example ${PROFILE_SECTION_EXAMPLES}`),
             text: z.string().min(1).max(600).describe('the exact line the card will show and Remember will save, without a leading dash'),
@@ -4551,9 +4527,6 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
             const refusal = profileProposeRefusal({
               kind: roomKindCache.peek(),
               mode: entry.mode,
-              flowRole: entry.flowRole,
-              flowSessionId: entry.flowSessionId,
-              flowTaskKey: entry.flowTaskKey,
               sliceType: entry.sliceType,
               spawnedBy: entry.spawnedBy,
               scheduled: isScheduledBackgroundRuntime(entry),
@@ -4625,7 +4598,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       // OWN receipt card — no text reaches the other agent without a person at BOTH
       // ends. crossRoomPostDecision caps it at one per turn and blocks a room reached
       // via cross-room post from posting onward. Kill-switch: TP_PAIRBUS_OFF.
-      ...(!entry.flowRole ? [tool(
+      tool(
         'post_to_session',
         'Hand a task or message to an agent in ANOTHER of your thinkpool Code sessions — your own room on this machine, or your partner\'s room reachable through the pair (a room code from list_sessions). Pass `session` (the room code), `text` (what to send), and optionally `terminal` (which agent lane in that room). A person in YOUR room approves sending AND a person in the TARGET room approves receiving before it is delivered. An agent reached this way cannot post onward to a third room. Read the target with read_session first, and use this sparingly — only when the people clearly want the rooms to coordinate.',
         {
@@ -4650,13 +4623,13 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           if (res?.error) return okText(res.error)
           return okText(res?.ok ? `Delivered to room ${target}${res.ref ? ` (lane ${res.ref})` : ''} — it will respond in its own room; check back with read_session.` : `Room ${target} did not accept the message.`)
         },
-      )] : []),
+      ),
       // Tier C — directed cross-lane action. WRITES into a sibling AGENT lane.
       // The PreToolUse gate (claude-session.mjs) already enforced: precheck passed
       // + a human approved the card. This handler routes only; it re-asserts the
       // bounds defensively. Targets AGENT terminals only (not human shells —
       // injecting keystrokes into someone's shell is out of scope for v1).
-      ...(!entry.flowRole ? [tool(
+      tool(
         'post_to_terminal',
         'Send a message or task to ANOTHER AGENT terminal in this thinkpool Code room. Use `terminal` (a ref/id/command from read_terminal) and `text` (what to send). A person in the room must approve before it is delivered. An agent reached via a cross-post cannot post onward, except it may make exactly ONE reply back to the terminal that cross-posted to it; any further cross-terminal action needs a person. Targets agent terminals only, not plain shells. Use read_terminal first to understand the sibling.',
         {
@@ -4728,11 +4701,11 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           }
           return okText(`Delivered to terminal ${target.ref} (${target.cmd}). It will respond in its own lane; check back with read_terminal.`)
         },
-      )] : []),
+      ),
       // MAIN CONDUCTOR — create the same independent structured terminal the web
       // "+ New terminal" path creates: no spawnedBy marker, no Ensemble ownership,
       // depth 0. Only an ordinary independent main terminal receives this tool;
-      // conductor mains, spawned workers, Side lanes, and Flow lanes cannot use it.
+      // conductor mains, spawned workers and Side lanes cannot use it.
       ...(canOpenMainConductor ? [tool(
         'open_main_terminal',
         'Open a separate independent MAIN terminal on any supported runtime: Claude (including a connected Anthropic-compatible BYOK provider), Codex, or Hermes. Use this whenever a person asks to open, launch, start, spawn, or create a new, separate, independent, top-level, or main terminal—even for ordinary work or a handoff and even without the words Cascade or conductor. If the wording includes new or separate terminal, main-terminal routing wins. This is the top-level room lifecycle, NOT Ensemble dispatch: the new terminal has no spawnedBy owner and appears as a main terminal. Never substitute spawn_terminal, which creates worker sub-terminals only. Give the main terminal its full initial task; it can use spawn_terminal for bounded workers.',
@@ -4740,7 +4713,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           name: z.string().max(80).optional().describe('short label for the main conductor, e.g. "Cascade · Multi-device chaos"'),
           task: z.string().min(1).describe('complete initial brief for the independent main terminal'),
           model: z.string().optional().describe('optional main-terminal model, e.g. opus / gpt-5.6-sol / nous:z-ai/glm-5.2'),
-          runtime: z.enum(['claude', 'codex', 'hermes', 'opencode', 'antigravity']).optional().describe('agent runtime; OpenCode and Antigravity (Google Gemini via agy) are available only for ordinary non-Flow lanes after their local probe passes'),
+          runtime: z.enum(['claude', 'codex', 'hermes', 'opencode', 'antigravity']).optional().describe('agent runtime; OpenCode and Antigravity (Google Gemini via agy) are available only for ordinary lanes after their local probe passes'),
           provider: z.string().optional().describe(`optional registered Claude-compatible provider name or id; omit for built-in Anthropic${registeredProviderChoices() ? `. Available now: ${registeredProviderChoices()}` : ''}`),
           mode: z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan']).optional().describe('permission mode; defaults to inheriting this main terminal, except plan falls back to default'),
           repo: z.string().max(160).optional().describe(`repository for the new terminal, by name from this machine's catalog${repoCatalog.length ? ` (${repoNames(repoCatalog).join(', ')})` : ''}; omit to inherit the bridge checkout`),
@@ -4827,7 +4800,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           }).optional().describe('optional bounded Cascade handback metadata; legacy workers omit it and wake immediately'),
           model: z.string().optional().describe('model for the chosen runtime; Hermes accepts its profile default or an ACP ID such as nous:z-ai/glm-5.2'),
           sliceType: z.enum(['scaffold', 'feature', 'fix', 'review']).optional().describe('optional cascade slice tier; omitted preserves normal inheritance/default, explicit model wins'),
-          runtime: z.enum(['claude', 'codex', 'hermes', 'opencode', 'antigravity']).optional().describe('agent runtime for the new lane; OpenCode supports ordinary scaffold, feature, and fix lanes only; Antigravity (Google Gemini via agy) supports ordinary lanes only, no Flow or review slices'),
+          runtime: z.enum(['claude', 'codex', 'hermes', 'opencode', 'antigravity']).optional().describe('agent runtime for the new lane; OpenCode supports ordinary scaffold, feature, and fix lanes only; Antigravity (Google Gemini via agy) supports ordinary lanes only, no review slices'),
           provider: z.string().optional().describe(`optional registered Claude-compatible provider name or id; omit for built-in Anthropic${registeredProviderChoices() ? `. Available now: ${registeredProviderChoices()}` : ''}`),
           mode: z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan']).optional().describe('accepted for compatibility; spawned workers always run autonomously in bypassPermissions'),
           repo: z.string().max(160).optional().describe(`repository for the new terminal, by name from this machine's catalog${repoCatalog.length ? ` (${repoNames(repoCatalog).join(', ')})` : ''}; omit to inherit the bridge checkout`),
@@ -4931,7 +4904,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           // Stamp ownership/depth BEFORE the runtime starts so its first system
           // preamble is truthful. Mutating ne.spawnedBy after openStructured was
           // too late: Codex/Claude had already booted with the top-level wording.
-          openStructured({ id: newId, repoRoot, runtime: resolved.runtime, model: resolved.model, provider: resolved.provider, mode: effectiveArgs.mode, sliceType: args?.sliceType, flowReviewTargets: manualReviewSnapshots.map((item) => item.taskKey), flowReviewSnapshots: manualReviewSnapshots, spawnedBy: id, spawnDepth: childSpawnDepth, cascadeRole: 'worker', cascade, hop: childHop, suppressInitialAnnounce: !!args?.task, initialTaskPending: !!args?.task })
+          openStructured({ id: newId, repoRoot, runtime: resolved.runtime, model: resolved.model, provider: resolved.provider, mode: effectiveArgs.mode, sliceType: args?.sliceType, reviewSnapshots: manualReviewSnapshots, spawnedBy: id, spawnDepth: childSpawnDepth, cascadeRole: 'worker', cascade, hop: childHop, suppressInitialAnnounce: !!args?.task, initialTaskPending: !!args?.task })
           const ne = sessions.get(newId)
           if (!ne) {
             releaseHostLane(newId)
@@ -4965,7 +4938,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       // someone else is working in, nor the host/attached terminal. The fan-out
       // cleanup half of spawn_terminal. Routes through endStructured (same path as
       // the web's code-close), which no-ops if the id isn't a live session.
-      ...(!entry.flowRole ? [tool(
+      tool(
         'close_terminal',
         'Close an IDLE agent lane that YOU opened with spawn_terminal (identified by ref/id/name). Use only when a person explicitly asks you to close a named lane. Routine finished workers must remain visible for review until a person dismisses them with the Ensemble X. Active turns and permission waits are protected: collect the completed result with read_terminal before an explicitly requested close. You can only close lanes you spawned yourself, never a sibling someone else is working in and never the main terminal.',
         {
@@ -4992,18 +4965,18 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
           }))
           return okText(`Closed agent lane ${target.ref}${target.name ? ` ("${target.name}")` : ''}.`)
         },
-      )] : []),
+      ),
       ...(entry.sliceType === 'review' ? [tool(
         'read_review_file',
         'Read one regular file from the declared immutable review target. This always reads the target’s pinned Git object, never a live worktree; target and path are validated and the response is byte-bounded.',
         { target: z.string(), path: z.string() },
-        async (args) => ({ content: [{ type: 'text', text: JSON.stringify(await readReviewFile({ target: args?.target, filePath: args?.path, snapshots: entry.flowReviewSnapshots })) }] }),
+        async (args) => ({ content: [{ type: 'text', text: JSON.stringify(await readReviewFile({ target: args?.target, filePath: args?.path, snapshots: entry.reviewSnapshots })) }] }),
         IMMUTABLE_REVIEW_READ_TOOL_EXTRAS,
       ), tool(
         'run_review_check',
         'Run one fixed verification check against an immutable git-archived review target. This accepts only the declared target and a fixed check id, but executes target-defined code in a scratch archive that is not an OS filesystem/network sandbox. It can require approval and must be refused by approvalPolicy=never reviewers.',
         { target: z.string(), checkId: z.string() },
-        async (args) => ({ content: [{ type: 'text', text: JSON.stringify(await runReviewCheck({ target: args?.target, checkId: args?.checkId, snapshots: entry.flowReviewSnapshots })) }] }),
+        async (args) => ({ content: [{ type: 'text', text: JSON.stringify(await runReviewCheck({ target: args?.target, checkId: args?.checkId, snapshots: entry.reviewSnapshots })) }] }),
         UNSANDBOXED_REVIEW_CHECK_TOOL_EXTRAS,
       )] : []),
       ],
@@ -5061,21 +5034,6 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     return server
   }
   const peekServer = withMcpSessionFactory(createPeekServer)
-  // S5 (slice 1b) — the review-lane write-block, wired into the live PreToolUse path.
-  // Null for builder lanes (no reviewSliceRoots) → their toolset is UNCHANGED. For a review
-  // lane, deny a mutating tool call if it targets ANY reviewed slice's worktree, allowing the
-  // reviewer's own FLOW_REVIEW.json (verdictFile) + all reads + run/test Bash. reviewGateDecision
-  // takes ONE sliceRoot, so we fold over every reviewed slice: deny on the first that denies.
-  const reviewVerdictFile = path.join(cwd || process.cwd(), 'FLOW_REVIEW.json')
-  const reviewGate = (entry.reviewSliceRoots.length)
-    ? ({ toolName, input }) => {
-        for (const sliceRoot of entry.reviewSliceRoots) {
-          const d = reviewGateDecision({ toolName, input, sliceRoot, verdictFile: reviewVerdictFile })
-          if (!d.allow) return d
-        }
-        return { allow: true, reason: 'no reviewed slice targeted' }
-      }
-    : null
   entry.deferred = !!defer   // a lazily-booted idle terminal — the background warmer will boot it
   // Context-carry (2026-07-08): a non-resumable re-open (provider switch / non-resumable
   // restart) hands the FRESH session a plain-text recap of the visible log as its first
@@ -5106,7 +5064,6 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     spawnedBy: entry.spawnedBy,
     spawnDepth: entry.spawnDepth,
     cascadeRole: entry.cascadeRole,
-    flowRole: entry.flowRole,
     sideParent: entry.sideParent,
   }), canSpawnWorkers ? HERMES_VISIBLE_WORKER_FALLBACK_RULE : ''].filter(Boolean).join('\n\n')
   const resolvedProviderResilience = runtime === 'claude'
@@ -5126,10 +5083,8 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
         // its public turn revision, so project the revision that admission owns.
         turnRev: () => (Number(entry._turnRev) || 0) + 1,
         capGate: () => {
-          // The Flow turn-budget that once fed this shared cap gate is gone (Dispatch/Flow
-          // was removed 2026-12-16). The gate is scored with no budget — which was already
-          // the value for every non-Flow lane. `budget` is kept as an explicit null so the
-          // resilience wiring contract (providerResolverResilience cap-gate shape) is stable.
+          // Scored with no budget. `budget` stays an explicit null so the resilience wiring
+          // contract (providerResolverResilience cap-gate shape) is stable.
           const budget = null
           const admission = providerResilienceCapAdmission(budget)
           if (!admission.configured && !resilienceCapAbsenceLogged) {
@@ -5154,7 +5109,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     // Idle ordinary tabs create nothing. Immediately before the FIRST real
     // turn (human prompt, dispatch, or cascade task), the runtime calls this
     // while still cold; subsequent turns reuse the persisted worktree.
-    prepareCwd: (!cwd && !flowSessionId && !flowTaskKey) ? () => {
+    prepareCwd: !cwd ? () => {
       // Personal room: a private non-code folder instead of a repository worktree.
       if (!entry.managedWorktree?.dir && personalLaneNow(entry)) {
         try {
@@ -5205,7 +5160,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     },
     // defer: a restored-idle terminal cold-boots its query only on first use — restore is
     // then instant for display, and only used terminals pay the ~50s MCP boot (Max, 2026-07-02).
-    lazy: shouldDeferStructuredRuntime({ runtime, defer, cwd, flowSessionId, flowTaskKey, models: entry.models }),
+    lazy: shouldDeferStructuredRuntime({ runtime, defer, cwd, models: entry.models }),
     // One shared host-pressure circuit at the actual cold-runtime boundary. An
     // empty/restored tab remains visible under pressure; its first expensive
     // agent process is refused with a recoverable room event until memory returns.
@@ -5215,7 +5170,6 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       if (!memory.ok) watchHostPressureRecovery()
       return memory
     },
-    reviewGate,
     // SPAWNED-LANE CARD SUPPRESSION (spawned-lane-policy.mjs): every session on a
     // spawned lane (spawn_terminal worker or review lane, any runtime) resolves
     // permission/question requests to a plain allow/deny with no room card. The
@@ -5227,27 +5181,20 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     // permission card. Its toolset is then hard-gated by the deny-by-default allowlist in
     // review-lane-policy.mjs (wired in claude-session.mjs PreToolUse) rather than by plan mode.
     reviewLane: runtime === 'claude' && entry.sliceType === 'review',
-    // Review lanes on Claude also get Claude Code's OS sandbox (macOS Seatbelt): Bash can
-    // write only inside the reviewer's own worktree, and every reviewed slice root is denied
-    // explicitly, so the Bash-quoting gap in reviewGate is closed by the kernel (Codex
-    // review-mode parity). Linux hosts may lack bubblewrap, so they keep the hook gate only.
-    sandbox: runtime === 'claude' && entry.reviewSliceRoots.length && process.platform === 'darwin'
-      ? { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { denyWrite: [...entry.reviewSliceRoots] } }
-      : null,
     mcpServers: { thinkpool: peekServer },
     // Hermes' ACP MCP registration is intentionally non-fatal upstream. Make
     // thinkpool's room-tool contract stricter: a lane must prove its actual
     // role-scoped tools through local /tools before a user turn. Claude/Codex
     // already fail startup when their required MCP handshake fails.
     requiredMcpTools: runtime === 'hermes'
-      ? hermesRequiredMcpTools(hermesRoleFor({ flowRole: entry.flowRole, sliceType: entry.sliceType }), {
+      ? hermesRequiredMcpTools(hermesRoleFor({ sliceType: entry.sliceType }), {
           canSpawnWorkers,
           canManageAutomations: scheduledRunsEnabled() && !isScheduledBackgroundRuntime(entry),
           canUsePersonalProfile: personalProfileToolsAvailable(entry),
           canProposeProfile: advertiseProfileOffers,
         })
       : undefined,
-    hermesRole: runtime === 'hermes' ? hermesRoleFor({ flowRole: entry.flowRole, sliceType: entry.sliceType }) : undefined,
+    hermesRole: runtime === 'hermes' ? hermesRoleFor({ sliceType: entry.sliceType }) : undefined,
     // Tier C precheck — the PreToolUse gate calls this BEFORE raising a card, so a
     // disabled/looping/over-cap post never bothers a person. Closes over `entry`.
     crossPostGate: (terminalRef) => {
@@ -5267,9 +5214,8 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     // Tier C consent scope (2026-07-03) — the PreToolUse gate asks whether THIS lane
     // spawned the post's target, so a parent→child post auto-allows without a human
     // tap. Resolves the sibling exactly like the post_to_terminal handler does, then
-    // checks the ownership marker (spawn_terminal sets ne.spawnedBy = spawner id). A
-    // flow lane's spawnedBy is `flow:<id>` (not a session id), so it never matches
-    // here — flow posts ride the bypass rule instead. Fails safe (false → card).
+    // checks the ownership marker (spawn_terminal sets ne.spawnedBy = spawner id). Fails
+    // safe (false → card).
     // Spec: docs/specs/2026-07-03-xpost-consent-scope.md.
     didSpawnTarget: (terminalRef) => {
       try {
@@ -5357,12 +5303,9 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
               id, runtime: entry.runtime, model: entry.model || model, serviceTier: entry.serviceTier, effort: entry.effort,
               provider: entry.provider, log: entry.log, commands: entry.commands, mode: entry.mode,
               receivedTurnCids: [...entry.receivedTurnCids], commandJournal: entry.commandJournal,
-              spawnedBy: entry.spawnedBy, spawnDepth: entry.spawnDepth, cascadeRole: entry.cascadeRole, cascade: entry.cascade, workerSettled: entry.workerSettled, hop: entry.hop, sideParent: entry.sideParent, sideTask: entry.sideTask, branchLineage: entry.branchLineage, pendingSideContexts: restoreSideContexts(entry.pendingSideContexts, entry.sideContextsInFlight), sideContextsInFlight: [], sideContextsInFlightPreface: entry.sideContextsInFlightPreface || null, sideContextsHold: entry.sideContextsHold === true, workersApproved: entry.workersApproved === true, sideHandback: entry.sideHandback || null, pendingWorkerCompletions: entry.pendingWorkerCompletions, workerCompletionsInFlight: entry.workerCompletionsInFlight, sliceType: entry.sliceType, flowSessionId: entry.flowSessionId,
-              flowTaskKey: entry.flowTaskKey, flowTaskContract: entry.flowTaskContract, flowRole: entry.flowRole, flowReviewTarget: entry.flowReviewTarget,
-              flowReviewTargets: entry.flowReviewTargets, flowReviewSnapshots: entry.flowReviewSnapshots, flowReviewRound: entry.flowReviewRound, flowReviewConclusion: entry.flowReviewConclusion,
-              dispatchBaseSha: entry.dispatchBaseSha, revertTarget: entry.revertTarget, cwd: entry.cwd,
+              spawnedBy: entry.spawnedBy, spawnDepth: entry.spawnDepth, cascadeRole: entry.cascadeRole, cascade: entry.cascade, workerSettled: entry.workerSettled, hop: entry.hop, sideParent: entry.sideParent, sideTask: entry.sideTask, pendingSideContexts: restoreSideContexts(entry.pendingSideContexts, entry.sideContextsInFlight), sideContextsInFlight: [], sideContextsInFlightPreface: entry.sideContextsInFlightPreface || null, sideContextsHold: entry.sideContextsHold === true, workersApproved: entry.workersApproved === true, sideHandback: entry.sideHandback || null, pendingWorkerCompletions: entry.pendingWorkerCompletions, workerCompletionsInFlight: entry.workerCompletionsInFlight, sliceType: entry.sliceType, reviewSnapshots: entry.reviewSnapshots, cwd: entry.cwd,
               managedWorktree: entry.managedWorktree, rolePrompt: entry.rolePrompt,
-              reviewSliceRoots: entry.reviewSliceRoots, openedAt: entry.openedAt,
+              openedAt: entry.openedAt,
               lastUsage: entry.lastUsage, mcpFlight: entry.mcpFlight, carryRecap, carryCheckpoint: entry.pendingCheckpoint,
             })
             return sessions.get(id) || null
@@ -5453,7 +5396,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
       // makes the /code dashboard's "N agents working" reliable — it reads busy off the
       // roster broadcast (delivered to every subscriber) instead of sniffing the live
       // code-event stream a passive dashboard channel misses. Covers every turn path
-      // (normal, spawn, flow lane, cross-room) since they all flow through onEvent.
+      // (normal, spawn, cross-room) since they all flow through onEvent.
       // The RISING edge is also where a turn's wall clock starts — the only place the
       // bridge sees "this lane just began working". `result`/`error` reads it to decide
       // whether the turn was long enough that nobody was watching (Slice 3).
@@ -5707,7 +5650,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
         // A spawned worker settling is an execution signal for its owning main
         // terminal, not a human-facing push. Queue it durably, then start the
         // owner's continuation immediately if idle (or after its current turn).
-        if (terminalBoundary && entry.spawnedBy && !String(entry.spawnedBy).startsWith('flow:')) {
+        if (terminalBoundary && entry.spawnedBy) {
           const parent = sessions.get(entry.spawnedBy)
           const turnRev = Number(evt.turnRev) || Number(entry._turnRev) || 0
           if (parent && turnRev > 0 && entry._ownerNotifiedTurnRev !== turnRev) {
@@ -5821,7 +5764,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
     pendingRecap: !!entry.pendingRecap,
     journalRecovery: entry.journalRecoveryPending === true,
     pendingInterruptedRecovery: !!entry.pendingInterruptedRecovery,
-    lazy: shouldDeferStructuredRuntime({ runtime, defer, cwd, flowSessionId, flowTaskKey, models: entry.models }),
+    lazy: shouldDeferStructuredRuntime({ runtime, defer, cwd, models: entry.models }),
     runtime: entry.runtime,
     held: entry.sideContextsHold === true,
   })) schedulePendingSideContexts(entry)
@@ -5845,9 +5788,7 @@ function openStructured({ id, runtime = 'claude', model, models, serviceTier, ef
 // hook already degrades to, so draining to deny is always safe.
 function pendingResolution(pending, payload = {}) {
   const decision = payload.decision || 'deny'
-  return pending?.payload?.answerFormat === 'dispatch'
-    ? { decision, dispatchFingerprint: payload.dispatchFingerprint || null, controlItemId: payload.controlItemId || null }
-    : (pending?.payload?.risk === 'ask' || pending?.payload?.answerFormat === 'codex' || pending?.payload?.answerFormat === 'hermes')
+  return (pending?.payload?.risk === 'ask' || pending?.payload?.answerFormat === 'codex' || pending?.payload?.answerFormat === 'hermes')
     ? { decision, answers: payload.answers || {}, responder: payload.responder || null }
     : decision
 }
@@ -5886,10 +5827,6 @@ async function cancelRestoredDurablePermissions() {
 
 function drainPending(s, { keepProfileOffers = false } = {}) {
   if (!s?.pending) return
-  // Invalidate the execution fence before settling promises. A dispatch that
-  // was already approved but is still re-reading durable authority must also
-  // fail closed when this terminal stops or its turn settles.
-  supersedeDispatchLease(s)
   // Soft drains (turn end, Stop, plan mode) keep live profile offer cards in
   // place with the same id: they are optional prompts, so they are not settled,
   // their durable rows are not canceled, and their notifications stay armed.
@@ -5927,18 +5864,6 @@ function dropIgnoredProfileOffers(s) {
   announce()
 }
 
-function supersedePendingDispatch(s) {
-  const lease = supersedeDispatchLease(s)
-  if (!lease) return null
-  const pending = s.pending?.get(lease.permissionId)
-  cancelPendingDurablePermissions(s, [lease.permissionId], 'dispatch_superseded', true)
-  if (pending?.timer) clearTimeout(pending.timer)
-  s.pending?.delete(lease.permissionId)
-  s.permNotifier?.resolve(lease.permissionId)
-  try { pending?.resolve(pendingResolution(pending, { decision: 'deny' })) } catch { /* noop */ }
-  return lease.permissionId
-}
-
 // Switching a terminal to bypassPermissions must RETROACTIVELY clear the cards the
 // current turn already raised — setPermissionMode is a streaming control request that
 // only applies going forward, so without this a user who flips to bypass mid-turn keeps
@@ -5954,7 +5879,7 @@ function allowPending(s) {
     // AskUserQuestion (risk:'ask') is a deliberate human gate — flipping to bypass means
     // "run tools without asking", not "auto-approve my plan / answer my question" — leave
     // those for the human.
-    if (p?.payload?.risk === 'plan' || p?.payload?.risk === 'ask' || p?.payload?.answerFormat === 'dispatch') continue
+    if (p?.payload?.risk === 'plan' || p?.payload?.risk === 'ask') continue
     if (p?.timer) clearTimeout(p.timer)
     try { p.resolve('allow') } catch { /* noop */ }
     s.pending.delete(key)
@@ -5979,7 +5904,7 @@ function acceptEditsPending(s) {
   for (const [key, p] of s.pending) {
     const tn = p?.payload?.toolName
     const risk = p?.payload?.risk
-    if (risk === 'plan' || risk === 'ask' || risk === 'high' || p?.payload?.answerFormat === 'dispatch') continue
+    if (risk === 'plan' || risk === 'ask' || risk === 'high') continue
     if (!ACCEPT_EDIT_TOOLS.has(tn)) continue
     if (p?.timer) clearTimeout(p.timer)
     try { p.resolve('allow') } catch { /* noop */ }
@@ -6028,7 +5953,7 @@ function respawnStructured(id, providerOrTarget) {
   // openStructured seed from the TARGET provider's configured model, which is the
   // only model this lane was ever asked for. A same-env model change never reaches
   // here — that path is an in-place setModel (see provider-switch).
-  const { runtime, log, commands, mode, spawnedBy, spawnDepth, cascadeRole, cascade, workerSettled, hop, sideParent, sideTask, branchLineage, pendingSideContexts, sideContextsInFlight, sideContextsInFlightPreface, sideHandback, sideContextsHold, workersApproved, pendingWorkerCompletions, workerCompletionsInFlight, sliceType, flowSessionId, flowTaskKey, flowTaskContract, flowRole, flowReviewTarget, flowReviewTargets, flowReviewSnapshots, flowReviewRound, flowReviewConclusion, dispatchBaseSha, revertTarget, cwd, managedWorktree, rolePrompt, reviewSliceRoots, openedAt, lastUsage, mcpFlight, pendingCheckpoint } = s
+  const { runtime, log, commands, mode, spawnedBy, spawnDepth, cascadeRole, cascade, workerSettled, hop, sideParent, sideTask, pendingSideContexts, sideContextsInFlight, sideContextsInFlightPreface, sideHandback, sideContextsHold, workersApproved, pendingWorkerCompletions, workerCompletionsInFlight, sliceType, reviewSnapshots, cwd, managedWorktree, rolePrompt, openedAt, lastUsage, mcpFlight, pendingCheckpoint } = s
   // Runtime-switch target (object) vs legacy provider switch (string|null).
   const crossRuntime = providerOrTarget != null && typeof providerOrTarget === 'object'
   const target = crossRuntime
@@ -6039,9 +5964,7 @@ function respawnStructured(id, providerOrTarget) {
   // starts blank mid-conversation. Synthesize a plain-text recap from the VISIBLE log NOW
   // (before teardown) and hand it to the fresh session as its first turn so the agent
   // continues the work instead of re-greeting (the 109d22e1 "first message in my lane" bug).
-  // Flow lanes are exempt: they re-dispatch from their own artifacts + role prompt, not a
-  // chat recap, and their protocol (FLOW_DONE / FLOW_REVIEW sentinels) must not be perturbed.
-  const carryRecap = flowSessionId ? null : buildRecapFromLog(log, RECAP_CAP, { reason: 'switch' })
+  const carryRecap = buildRecapFromLog(log, RECAP_CAP, { reason: 'switch' })
   // Teardown WITHOUT the close side effects. drainPending denies any in-flight
   // permission cards (the switch aborts the current turn, same as /model mid-turn).
   drainPending(s)
@@ -6053,7 +5976,7 @@ function respawnStructured(id, providerOrTarget) {
   // sessionData() (provider included) synchronously on open, so a bridge restart
   // restores the lane on its CURRENT provider, not the original — and its next
   // announce carries the new provider badge (additive {id,name} projection).
-  openStructured({ id, runtime: nextRuntime, provider: nextRuntime === 'claude' ? (target.provider || null) : null, model: nextRuntime === 'hermes' ? (target.model || undefined) : undefined, log, commands: crossRuntime ? undefined : commands, mode, spawnedBy, spawnDepth, cascadeRole, cascade, workerSettled, hop, sideParent, sideTask, branchLineage, pendingSideContexts: restoreSideContexts(pendingSideContexts, sideContextsInFlight), sideContextsInFlight: [], sideContextsInFlightPreface, sideContextsHold: sideContextsHold === true, workersApproved, sideHandback: sideHandback || null, pendingWorkerCompletions, workerCompletionsInFlight, sliceType, flowSessionId, flowTaskKey, flowTaskContract, flowRole, flowReviewTarget, flowReviewTargets, flowReviewSnapshots, flowReviewRound, flowReviewConclusion, dispatchBaseSha, revertTarget, cwd, managedWorktree, rolePrompt, reviewSliceRoots, openedAt, lastUsage, mcpFlight, carryRecap, carryCheckpoint: pendingCheckpoint })
+  openStructured({ id, runtime: nextRuntime, provider: nextRuntime === 'claude' ? (target.provider || null) : null, model: nextRuntime === 'hermes' ? (target.model || undefined) : undefined, log, commands: crossRuntime ? undefined : commands, mode, spawnedBy, spawnDepth, cascadeRole, cascade, workerSettled, hop, sideParent, sideTask, pendingSideContexts: restoreSideContexts(pendingSideContexts, sideContextsInFlight), sideContextsInFlight: [], sideContextsInFlightPreface, sideContextsHold: sideContextsHold === true, workersApproved, sideHandback: sideHandback || null, pendingWorkerCompletions, workerCompletionsInFlight, sliceType, reviewSnapshots, cwd, managedWorktree, rolePrompt, openedAt, lastUsage, mcpFlight, carryRecap, carryCheckpoint: pendingCheckpoint })
   return true
 }
 
@@ -6118,13 +6041,12 @@ function endStructured(id, closeReceipt = null) {
     }
     fireImageCleanup(id)   // drop this term's screenshots from Storage (COGS)
     // A deliberate terminal deletion owns cleanup of a bridge-created ordinary
-    // lane worktree. Flow worktrees have their separate assembly/revert lifecycle,
-    // and arbitrary cwd values never authorize deletion.
+    // lane worktree. Arbitrary cwd values never authorize deletion.
     try { removeManagedLaneWorktree({ terminalId: id, managedWorktree: s.managedWorktree }) } catch { /* best-effort; never strand terminal deletion */ }
     // EN-m3 — closing a spawner ORPHANS the lanes it spawned (only that spawner could
     // close_terminal them; they can never be closed otherwise + keep occupying the caps).
-    // Cascade-close its direct children (spawnedBy === this id — a real terminal id, not a
-    // `flow:<id>` marker, so flow lanes are untouched; maxHop:1 means no deeper recursion).
+    // Cascade-close its direct children (spawnedBy === this id; maxHop:1 means no
+    // deeper recursion).
     for (const [cid, ce] of [...sessions]) {
       if (ce.spawnedBy === id || ce.sideParent === id) endStructured(cid, internalTerminalCloseReceipt({
         source: 'parent-cascade', reason: 'parent-closed', parentId: id,
@@ -6422,7 +6344,7 @@ function attachHostControlHandlers (control, guard) {
   // above; that wire stays LOCKED, this is a NEW event pair. Every cross-runtime
   // switch respawns (no shared session state across runtimes) — recap carried, so
   // the new agent gets a compact handoff as its first turn instead of re-greeting.
-  // Flow lanes and review slices keep their runtime (runtime-bound protocol);
+  // Review slices keep their runtime (runtime-bound protocol);
   // same-runtime requests are rejected — provider/model moves stay on their own wires.
   .on('broadcast', { event: 'runtime-switch' }, guard(({ payload }) => {
     const nonce = payload?.nonce
@@ -6430,7 +6352,6 @@ function attachHostControlHandlers (control, guard) {
     const term = payload?.term
     const s = term ? sessions.get(term) : null
     if (!s) return reply(false, 'no such live lane')
-    if (s.flowSessionId) return reply(false, 'flow lane runtime is fixed')
     if (s.sliceType === 'review') return reply(false, 'review slice runtime is fixed')
     const v = validateRuntimeSwitch({
       runtime: payload?.runtime,
@@ -6578,40 +6499,6 @@ channel
       let runtime = structuredRuntime(payload.cmd)
       let sideParent = null
       let parent = null
-      let branchLineage = null
-      let branchContext = ''
-      if (payload.branch) {
-        let branchWorktree = null
-        const requestedParent = sessions.get(payload.branch.parentTerminalId)
-        const resolved = resolveBranchCheckpoint({
-          parentTerminalId: payload.branch.parentTerminalId,
-          resultCid: payload.branch.resultCid,
-          sourceSha: payload.branch.sourceSha,
-          log: requestedParent?.log,
-        })
-        if (!requestedParent || !resolved.ok) {
-          bcast('branch-open-failed', { id: payload.id, message: resolved.reason || 'The branch checkpoint is unavailable.' })
-          return
-        }
-        try {
-          branchWorktree = createManagedLaneWorktree({ terminalId: payload.id, cwd: requestedParent.cwd || process.cwd(), baseSha: resolved.checkpoint.sourceSha })
-          branchLineage = resolved.checkpoint
-          branchContext = branchContextFromResult(requestedParent.log.find((event) => event?.cid === branchLineage.resultCid))
-          parent = requestedParent
-          runtime = requestedParent.runtime || runtime
-          openStructured({ id: payload.id, runtime, mode: requestedParent.mode, model: requestedParent.model, provider: runtime === 'claude' ? requestedParent.provider : undefined, cwd: branchWorktree.dir, managedWorktree: branchWorktree, branchLineage, carryRecap: branchContext || undefined, defer: true })
-          const opened = sessions.get(payload.id)
-          if (opened) acknowledgeTermOpen(payload.id, 'structured', opened)
-          announce()
-          return
-        } catch (error) {
-          if (branchWorktree) {
-            try { removeManagedLaneWorktree({ terminalId: payload.id, managedWorktree: branchWorktree }) } catch { /* best-effort rollback of a failed open */ }
-          }
-          bcast('branch-open-failed', { id: payload.id, message: `The checkpoint worktree could not be created: ${error?.message || 'unavailable'}` })
-          return
-        }
-      }
       if (payload.sideParent) {
         const requested = sessions.get(payload.sideParent)
         sideParent = requested?.sideParent || payload.sideParent
@@ -6986,14 +6873,6 @@ channel
     s.crossPostReplyUsed = false
     s.roomHop = 0   // a human turn is room-hop 0 — clears any injected cross-room hop depth
     const text = String(payload.text)
-    // A fresh person-authored turn is a newer dispatch intent boundary. Retract
-    // any older runtime choice and invalidate its lease before it can resume from
-    // a late durable approval. Ordinary tool cards remain untouched: steering a
-    // running turn must not silently answer unrelated permissions.
-    const supersededDispatchId = supersedePendingDispatch(s)
-    if (supersededDispatchId) {
-      announce()
-    }
     // A human turn supersedes a restart's still-pending auto-continue. Without this,
     // their message starts the cold runtime; its init event then queues a second stale
     // `continue` behind the request. Codex normally resumes immediately at restore, while
@@ -7423,8 +7302,8 @@ channel
       usageReport({ runtime: s.runtime, model: s.model, log: s.log, session: s.session, ctlLine }).catch(() => { /* never load-bearing */ })
       return
     }
-    if ((s.runtime === 'codex' || s.runtime === 'claude') && /^\/review(?:\s|$)/.test(text) && (s.flowSessionId || s.flowRole || s.sliceType === 'review')) {
-      refuse('/review isn’t available in worker and reviewer terminals. They already have a fixed review task.')
+    if ((s.runtime === 'codex' || s.runtime === 'claude') && /^\/review(?:\s|$)/.test(text) && s.sliceType === 'review') {
+      refuse('/review isn’t available in reviewer terminals. They already have a fixed review task.')
       return
     }
     // Claude has no headless native /review (its own is a PR/subagent workflow the room
@@ -7675,7 +7554,7 @@ channel
     const s = payload?.term && sessions.get(payload.term)
     if (s && STRUCTURED_MODES.has(payload.mode)) {
       if (structuredModeLocked(s) && payload.mode !== s.mode) {
-        postRefusal(s, `This ${s.flowRole || 'review'} terminal’s permissions are fixed and can’t be changed.`, payload.by)
+        postRefusal(s, `This review terminal’s permissions are fixed and can’t be changed.`, payload.by)
         announce()
         return
       }
@@ -7794,13 +7673,11 @@ channel
               : restoreRuntime === 'antigravity'
                 ? (Array.isArray(rec.models) && rec.models.length ? rec.models : hostAntigravityModels)
                 : rec.models
-            const deferRestore = journalRecovery || (!rec.flowSessionId && (!wasInterrupted || !autoContinueAllowed(rec.log) || sideHandbackPending))
+            const deferRestore = journalRecovery || !wasInterrupted || !autoContinueAllowed(rec.log) || sideHandbackPending
             const startsImmediately = !shouldDeferStructuredRuntime({
               runtime: restoreRuntime,
               defer: deferRestore,
               cwd: rec.cwd,
-              flowSessionId: rec.flowSessionId,
-              flowTaskKey: rec.flowTaskKey,
               models: restoreModels,
             })
             if (startsImmediately) {
@@ -7826,23 +7703,17 @@ channel
               carryRecap: rec.carryRecap,
               resumable,
               interrupted: wasInterrupted,
-              flowSessionId: rec.flowSessionId,
               log: rec.log || [],
             }, RECAP_CAP)
-            // FL-M6 — restore the flow context (id/role/cwd) so an in-flight flow survives a
-            // bridge restart: the conductor keeps its subagent-block + plan interception, and
-            // lanes keep their worktree cwd + the ability to mark done.
-            openStructured({ id: rec.id, runtime: restoreRuntime, model: rec.model || undefined, models: rec.models, serviceTier: rec.serviceTier, effort: rec.effort, provider: rec.runtime === 'claude' ? rec.provider || undefined : undefined, resume: resumable ? rec.sessionId : undefined, log: rec.log, commands: rec.commands, mode: rec.mode, spawnedBy: rec.spawnedBy, spawnDepth: rec.spawnDepth, cascadeRole: rec.cascadeRole, cascade: rec.cascade, workerSettled: rec.workerSettled, hop: rec.hop, sideParent: rec.sideParent, sideTask: rec.sideTask, branchLineage: rec.branchLineage, scheduleRunId: rec.scheduleRunId, scheduleDeadlineAt: rec.scheduleDeadlineAt, scheduleOutcomeRecorded: rec.scheduleOutcomeRecorded, scheduleAdmissionLease: rec.scheduleAdmissionLease, pendingSideContexts: rec.pendingSideContexts, sideContextsInFlight: rec.sideContextsInFlight, sideContextsInFlightPreface: rec.sideContextsInFlightPreface, sideContextsHold: rec.sideContextsHold === true, workersApproved: rec.workersApproved === true, recoveringInterruptedTurn: willContinue, sideHandback: rec.sideHandback, sideHandbackRestart: true, pendingWorkerCompletions: rec.pendingWorkerCompletions, workerCompletionsInFlight: rec.workerCompletionsInFlight, sliceType: rec.sliceType, flowSessionId: rec.flowSessionId, flowTaskKey: rec.flowTaskKey, flowTaskContract: rec.flowTaskContract, flowRole: rec.flowRole, flowReviewTarget: rec.flowReviewTarget, flowReviewTargets: rec.flowReviewTargets, flowReviewSnapshots: rec.flowReviewSnapshots, flowReviewRound: rec.flowReviewRound, flowReviewConclusion: rec.flowReviewConclusion, dispatchBaseSha: rec.dispatchBaseSha, revertTarget: rec.revertTarget, cwd: rec.cwd, managedWorktree: rec.managedWorktree, repoRoot: rec.repoRoot || undefined, rolePrompt: rec.rolePrompt, reviewSliceRoots: rec.reviewSliceRoots, openedAt: rec.openedAt, lastUsage: rec.lastUsage, receivedTurnCids: rec.receivedTurnCids, commandJournal: rec.commandJournal, mcpFlight: rec.mcpFlight, carryCheckpoint: rec.carryCheckpoint,
-              // Lazy-boot restored terminals that were IDLE + not part of a flow: their transcript
-              // shows immediately; the query boots on first turn. Mid-turn + flow terminals boot now
-              // (mid-turn needs auto-resume; flow needs its lane live).
+            openStructured({ id: rec.id, runtime: restoreRuntime, model: rec.model || undefined, models: rec.models, serviceTier: rec.serviceTier, effort: rec.effort, provider: rec.runtime === 'claude' ? rec.provider || undefined : undefined, resume: resumable ? rec.sessionId : undefined, log: rec.log, commands: rec.commands, mode: rec.mode, spawnedBy: rec.spawnedBy, spawnDepth: rec.spawnDepth, cascadeRole: rec.cascadeRole, cascade: rec.cascade, workerSettled: rec.workerSettled, hop: rec.hop, sideParent: rec.sideParent, sideTask: rec.sideTask, scheduleRunId: rec.scheduleRunId, scheduleDeadlineAt: rec.scheduleDeadlineAt, scheduleOutcomeRecorded: rec.scheduleOutcomeRecorded, scheduleAdmissionLease: rec.scheduleAdmissionLease, pendingSideContexts: rec.pendingSideContexts, sideContextsInFlight: rec.sideContextsInFlight, sideContextsInFlightPreface: rec.sideContextsInFlightPreface, sideContextsHold: rec.sideContextsHold === true, workersApproved: rec.workersApproved === true, recoveringInterruptedTurn: willContinue, sideHandback: rec.sideHandback, sideHandbackRestart: true, pendingWorkerCompletions: rec.pendingWorkerCompletions, workerCompletionsInFlight: rec.workerCompletionsInFlight, ...restoredReviewState(rec), cwd: rec.cwd, managedWorktree: rec.managedWorktree, repoRoot: rec.repoRoot || undefined, rolePrompt: rec.rolePrompt, openedAt: rec.openedAt, lastUsage: rec.lastUsage, receivedTurnCids: rec.receivedTurnCids, commandJournal: rec.commandJournal, mcpFlight: rec.mcpFlight, carryCheckpoint: rec.carryCheckpoint,
+              // Lazy-boot restored terminals that were IDLE: their transcript shows immediately;
+              // the query boots on first turn. Mid-turn terminals boot now (auto-resume).
               // A natively resumed turn has its own history; a recap would arrive as a second message.
               carryRecap: journalRecovery ? null : (wasInterrupted ? (resumable ? null : recoveryRecap) : idleRestoreCarry),
               defer: deferRestore })
             const re = sessions.get(rec.id)
             if (!re && startsImmediately) releaseHostLane(rec.id)
-            // Every interrupted role resumes exactly once. Flow lanes do not have a
-            // startup redispatch path; excluding them here stranded conductors/builders.
+            // Every interrupted role resumes exactly once.
             if (re && willContinue) {
               re.pendingInterruptedRecovery = { resumable, recap: recoveryRecap }
               interruptedRecoveries.push(re)
@@ -8325,7 +8196,7 @@ async function shutdown(code = 0, farewell = true) {
   // process alive with orphaned PTY children + stale "live" presence.
   setTimeout(() => process.exit(code), 1500)
   clearInterval(flushTimer)
-  try { stopAllPreviews() } catch { /* Flow preview servers — best-effort close */ }
+  try { stopAllPreviews() } catch { /* lane preview servers, best-effort close */ }
   try { void sharedViewportBrowser.close().catch(() => {}) } catch { /* bridge-owned Chrome — best-effort close */ }
   if (farewell) {
     try {

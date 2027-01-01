@@ -25,7 +25,7 @@ test('Hermes session catalogs survive restart and drive pre-turn warmup only whe
   // Antigravity keeps its own host cache and never feeds the room's Claude catalog.
   assert.match(source, /entry\.models = saveHermesModelCache\(evt\.models, 'antigravity'\); hostAntigravityModels = entry\.models/)
   assert.match(source, /const onBuiltin = !ownCatalog && \(!entry\.provider/)
-  assert.match(source, /lazy: shouldDeferStructuredRuntime\(\{ runtime, defer, cwd, flowSessionId, flowTaskKey, models: entry\.models \}\)/)
+  assert.match(source, /lazy: shouldDeferStructuredRuntime\(\{ runtime, defer, cwd, models: entry\.models \}\)/)
 })
 
 test('Codex Fast mode is a bridge control whose confirmed tier survives restart', () => {

@@ -11,10 +11,10 @@ const between = (start, end) => {
   return bridge.slice(from, to)
 }
 
-test('structured session startup binds the persisted Dispatch role', () => {
+test('structured session startup binds the persisted review identity', () => {
   const signature = between('function openStructured({', '}) {\n  if (sessions.has(id)) return')
-  assert.match(signature, /(?:^|, )flowRole(?:,|$)/,
-    'openStructured must destructure flowRole before validating and restoring structured sessions')
+  assert.match(signature, /, sliceType, reviewSnapshots,/)
+  assert.match(bridge, /openStructured\(\{ id: rec\.id,.*\.\.\.restoredReviewState\(rec\)/)
 })
 
 test('bridge-authored turns atomically claim, stamp, reject and announce lifecycle', () => {
@@ -51,11 +51,6 @@ test('every bridge-created agent starts its initial task through the same dispat
   assert.match(main, /dispatchStructuredTurn\(conductor, msg, \{/)
   assert.match(worker, /dispatchStructuredTurn\(ne, msg, \{/)
   assert.match(side, /dispatchStructuredTurn\(child, prompt, \{/)
-  // Dispatch/Flow was removed 2026-12-16 (step 2c): the flow-start/flow-dispatch/flow-assemble
-  // handlers and the Flow Realtime topic are gone, so the only bridge-created agents are main,
-  // worker, and side. Each must still start its initial task through the shared dispatcher.
-  assert.doesNotMatch(bridge, /event: 'flow-start'/)
-  assert.doesNotMatch(bridge, /event: 'flow-dispatch'/)
   for (const source of [main, worker, side]) {
     assert.doesNotMatch(source, /\.session\.sendTurn\(/)
   }

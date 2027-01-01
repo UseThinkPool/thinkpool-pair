@@ -3,7 +3,7 @@
    Spec: docs/specs/2026-06-28-cross-terminal-awareness.md
    Run: node bridge/test-cross-terminal.mjs  (exit 0 = all invariants hold) */
 import assert from 'node:assert/strict'
-import { CONVERSATION, conversationIncludesFor, conversationRows, formatConversation, readConversationHistory, digestLogEvent, cleanPtyTail, formatPeek, PEEK, readTerminalBudgetDecision, readTerminalTurnBudgetDecision, siblingsOf, resolveSibling, crossPostDecision, CROSSPOST, crossPostNeedsCard, spawnDecision, SPAWN, maxSpawnedFor, recentSpawnCount, CROSSROOM, formatPairRoster, pairKeyFor, pairTopic, crossRoomPostDecision, CROSSROOM_POST, formatRoomNow, ROOMNOW, closeLaneDecision, closableLanes, formatClosableHint, CLOSABLE_HINT_MAX, nativeClaudeProviderAccessFailed, preferredHermesClaudeReviewModel, nativeClaudeFallbackHint, buildDispatchPreview, authorizeDispatchApproval, authorizeDirectDispatch, dispatchCapSnapshot, verifyDurableDispatchAuthority, activeWorkerCapacityDecision, machineCapacityDecision, countActiveDispatchedWorkers, countMachineRuntimeLanes, normalizeDispatchArgs } from './cross-terminal.mjs'
+import { CONVERSATION, conversationIncludesFor, conversationRows, formatConversation, readConversationHistory, digestLogEvent, cleanPtyTail, formatPeek, PEEK, readTerminalBudgetDecision, readTerminalTurnBudgetDecision, siblingsOf, resolveSibling, crossPostDecision, CROSSPOST, crossPostNeedsCard, spawnDecision, SPAWN, maxSpawnedFor, recentSpawnCount, CROSSROOM, formatPairRoster, pairKeyFor, pairTopic, crossRoomPostDecision, CROSSROOM_POST, formatRoomNow, ROOMNOW, closeLaneDecision, closableLanes, formatClosableHint, CLOSABLE_HINT_MAX, nativeClaudeProviderAccessFailed, preferredHermesClaudeReviewModel, nativeClaudeFallbackHint, buildDispatchPreview, authorizeDirectDispatch, dispatchCapSnapshot, activeWorkerCapacityDecision, machineCapacityDecision, countActiveDispatchedWorkers, countMachineRuntimeLanes, normalizeDispatchArgs } from './cross-terminal.mjs'
 
 let fails = 0
 const ok = (cond, msg) => { if (!cond) { console.error('✗', msg); fails++ } else { console.log('✓', msg) } }
@@ -243,17 +243,15 @@ ok(/hop|cannot itself open/i.test(spawnDecision({ hop: 5, spawnedLive: 0, totalL
 ok(maxSpawnedFor('free') === SPAWN.freeMaxSpawned && maxSpawnedFor('plus') === SPAWN.plusMaxSpawned, 'maxSpawnedFor maps plan → ceiling (Free 3 / Plus 6)')
 ok(countActiveDispatchedWorkers([
   { spawnedBy: 'main' },
-  { spawnedBy: 'flow:1', flowRole: 'conductor' },
-  { spawnedBy: 'flow:1', flowRole: 'builder', flowTaskKey: 'a', flowDone: false },
-  { spawnedBy: 'flow:1', flowRole: 'reviewer', flowTaskKey: 'review-a', flowDone: true },
-]) === 2, 'shared worker count includes active Ensemble/Flow workers but excludes Flow conductors and completed Flow lanes')
+  {},
+]) === 1, 'shared worker count includes active workers and excludes main terminals')
 ok(countActiveDispatchedWorkers([{ spawnedBy: 'main', workerSettled: true }]) === 0, 'visible settled worker releases its plan worker capacity')
 ok(countMachineRuntimeLanes([{ spawnedBy: 'main', workerSettled: true }, { spawnedBy: 'main' }]) === 1, 'visible settled worker releases machine runtime capacity')
 ok(countMachineRuntimeLanes([{ workerSettled: true }, { spawnedBy: 'main', workerSettled: true }]) === 1, 'a forged settled flag cannot remove a main terminal from machine capacity')
 ok(countActiveDispatchedWorkers([{ spawnedBy: 'main', workerSettled: false }]) === 1, 'direct follow-up reactivation returns a worker to plan capacity')
-ok(!activeWorkerCapacityDecision({ spawnedLive: SPAWN.freeMaxSpawned, totalLive: 5, plan: 'free' }).ok, 'shared active-worker authority binds Flow and Ensemble at the Free ceiling')
-ok(!activeWorkerCapacityDecision({ spawnedLive: SPAWN.plusMaxSpawned, totalLive: 7, plan: 'plus' }).ok, 'shared active-worker authority binds Flow and Ensemble at the Plus ceiling')
-ok(!machineCapacityDecision({ totalLive: SPAWN.machineMax }).ok, 'shared machine authority binds Flow conductors and every other lane opener')
+ok(!activeWorkerCapacityDecision({ spawnedLive: SPAWN.freeMaxSpawned, totalLive: 5, plan: 'free' }).ok, 'shared active-worker authority binds workers at the Free ceiling')
+ok(!activeWorkerCapacityDecision({ spawnedLive: SPAWN.plusMaxSpawned, totalLive: 7, plan: 'plus' }).ok, 'shared active-worker authority binds workers at the Plus ceiling')
+ok(!machineCapacityDecision({ totalLive: SPAWN.machineMax }).ok, 'shared machine authority binds every lane opener')
 ok(maxSpawnedFor('pro') === SPAWN.freeMaxSpawned && maxSpawnedFor(undefined) === SPAWN.freeMaxSpawned, 'unknown/legacy plan defaults to the Free ceiling (safe)')
 ok(spawnDecision({ hop: 0, spawnedLive: SPAWN.freeMaxSpawned - 1, totalLive: 5, plan: 'free' }).ok, 'Free may spawn up to its ceiling')
 ok(!spawnDecision({ hop: 0, spawnedLive: SPAWN.freeMaxSpawned, totalLive: 5, plan: 'free' }).ok, 'Free blocked AT its dispatch ceiling (3)')
@@ -428,8 +426,6 @@ const waveDispatchArgs = { ...dispatchArgs, cascade: { cascadeId: 'cascade-1', t
 const wavePreview = buildDispatchPreview({ args: waveDispatchArgs, ...dispatchAuthority, context: dispatchContext })
 ok(wavePreview.fingerprint !== dispatchPreview.fingerprint, 'bounded Cascade handback metadata is part of the immutable dispatch authority')
 assert.throws(() => normalizeDispatchArgs({ ...dispatchArgs, cascade: { ...waveDispatchArgs.cascade, expectedTaskKeys: [] } }), /Cascade/, 'invalid wave barriers fail before a lane reservation')
-const approved = authorizeDispatchApproval({ preview: dispatchPreview, approvedFingerprint: dispatchPreview.fingerprint, args: dispatchArgs, ...dispatchAuthority, context: dispatchContext })
-ok(approved.ok, 'exact current preview approval authorizes one dispatch')
 const direct = authorizeDirectDispatch({ preview: dispatchPreview, args: dispatchArgs, ...dispatchAuthority, context: dispatchContext })
 ok(direct.ok, 'exact current preview authorizes a direct autonomous worker dispatch')
 const codexReviewArgs = { ...dispatchArgs, mode: 'review' }
@@ -440,24 +436,16 @@ const hermesDispatchArgs = { ...dispatchArgs, runtime: 'hermes', model: 'nous:z-
 const hermesDispatchPreview = buildDispatchPreview({ args: hermesDispatchArgs, ...dispatchAuthority, context: { ...dispatchContext, providerName: undefined, resolvedModel: hermesDispatchArgs.model } })
 ok(hermesDispatchPreview.runtime.name === 'hermes' && hermesDispatchPreview.runtime.provider === 'Hermes ACP profile' && hermesDispatchPreview.runtime.model === hermesDispatchArgs.model, 'Hermes ACP dispatch preview preserves the universal opener route')
 ok(authorizeDirectDispatch({ preview: hermesDispatchPreview, args: hermesDispatchArgs, ...dispatchAuthority, context: { ...dispatchContext, providerName: undefined, resolvedModel: hermesDispatchArgs.model } }).ok, 'Hermes ACP route passes the same immutable direct-dispatch boundary')
-let canceledSpawnCount = 0
-const canceled = authorizeDispatchApproval({ preview: dispatchPreview, approvedFingerprint: dispatchPreview.fingerprint, args: dispatchArgs, ...dispatchAuthority, context: dispatchContext, decision: 'deny' })
-if (canceled.ok) canceledSpawnCount++
-ok(canceled.code === 'dispatch_canceled' && canceledSpawnCount === 0, 'cancel/deny authorizes zero spawns')
 
 for (const [field, value] of Object.entries({ task: 'Changed task', model: 'gpt-5.4-mini', provider: 'other-provider', runtime: 'claude', mode: 'bypassPermissions', sliceType: 'fix' })) {
-  const changed = authorizeDispatchApproval({ preview: dispatchPreview, approvedFingerprint: dispatchPreview.fingerprint, args: { ...dispatchArgs, [field]: value }, ...dispatchAuthority, context: dispatchContext })
+  const changed = authorizeDirectDispatch({ preview: dispatchPreview, args: { ...dispatchArgs, [field]: value }, ...dispatchAuthority, context: dispatchContext })
   ok(!changed.ok && changed.code === 'stale_dispatch', `${field} mutation invalidates approval`)
 }
 for (const [field, value] of Object.entries({ initiatorTerminalId: 'terminal-b', roomCode: 'vwxyz', bridgeAuthorityId: 'bridge-b', localAuthorityId: 'terminal-b' })) {
   const changedAuthority = { ...dispatchAuthority, [field]: value }
-  const changed = authorizeDispatchApproval({ preview: dispatchPreview, approvedFingerprint: dispatchPreview.fingerprint, args: dispatchArgs, ...changedAuthority, context: dispatchContext })
+  const changed = authorizeDirectDispatch({ preview: dispatchPreview, args: dispatchArgs, ...changedAuthority, context: dispatchContext })
   ok(!changed.ok && changed.code === 'stale_dispatch', `wrong ${field} invalidates approval`)
 }
-ok(authorizeDispatchApproval({ preview: dispatchPreview, approvedFingerprint: '0'.repeat(64), args: dispatchArgs, ...dispatchAuthority, context: dispatchContext }).code === 'approval_mismatch', 'changed approval receipt conflicts safely')
-ok(authorizeDispatchApproval({ preview: dispatchPreview, approvedFingerprint: dispatchPreview.fingerprint, args: dispatchArgs, ...dispatchAuthority, context: dispatchContext, consumed: true, permissionId: 'p1', consumedPermissionId: 'p1' }).code === 'idempotent_replay', 'exact duplicate receipt is safe and spawns nothing')
-ok(authorizeDispatchApproval({ preview: dispatchPreview, approvedFingerprint: dispatchPreview.fingerprint, args: dispatchArgs, ...dispatchAuthority, context: dispatchContext, consumed: true, permissionId: 'p2', consumedPermissionId: 'p1' }).code === 'approval_replayed', 'changed/replayed receipt is rejected')
-ok(authorizeDispatchApproval({ preview: dispatchPreview, approvedFingerprint: dispatchPreview.fingerprint, args: dispatchArgs, ...dispatchAuthority, context: { ...dispatchContext, spawnedLive: 2 } }).code === 'stale_dispatch', 'stale cap snapshot invalidates approval')
 ok(authorizeDirectDispatch({ preview: dispatchPreview, args: dispatchArgs, ...dispatchAuthority, context: { ...dispatchContext, spawnedLive: 2 } }).code === 'stale_dispatch', 'stale cap snapshot invalidates direct dispatch')
 for (const deniedContext of [
   { ...dispatchContext, disabled: true },
@@ -467,35 +455,12 @@ for (const deniedContext of [
   { ...dispatchContext, spawnTimes: Array(SPAWN.perWindowCap).fill(NOW) },
 ]) {
   const p = buildDispatchPreview({ args: dispatchArgs, ...dispatchAuthority, context: deniedContext })
-  ok(authorizeDispatchApproval({ preview: p, approvedFingerprint: p.fingerprint, args: dispatchArgs, ...dispatchAuthority, context: deniedContext }).code === 'cap_denied', 'every current cap denial blocks execution after preview')
+  ok(authorizeDirectDispatch({ preview: p, args: dispatchArgs, ...dispatchAuthority, context: deniedContext }).code === 'cap_denied', 'every current cap denial blocks execution after preview')
 }
 const secretPreview = buildDispatchPreview({ args: { ...dispatchArgs, task: 'Read /tmp/private and use sk-secretvalue123' }, ...dispatchAuthority, context: dispatchContext })
 ok(!JSON.stringify(secretPreview).includes('/tmp/private') && !JSON.stringify(secretPreview).includes('sk-secretvalue123'), 'preview never leaks host paths or provider credentials')
 ok(JSON.stringify(dispatchCapSnapshot(dispatchContext)).includes('€5/mo'), 'cap snapshot exposes plan source without a credit balance')
 
-const durableItem = {
-  id: 'control-1', session_code: 'ABCDE', item_kind: 'approval', action_kind: 'dispatch', status: 'resolved',
-  resolution_code: 'approved', resolution_policy: 'either_member', required_actor_id: null, resolved_by: 'human-a',
-  bridge_authority_id: 'bridge-a', local_authority_id: 'terminal-a',
-  request_context: { action: `Dispatch fp:${dispatchPreview.fingerprint}` },
-  resolution_payload: { decision: 'allow', dispatch_fingerprint: dispatchPreview.fingerprint },
-}
-const durableEvents = [
-  { item_id: 'control-1', event_type: 'resolved', actor_id: 'human-a', payload: { resolution_code: 'approved', resolution_payload: { dispatch_fingerprint: dispatchPreview.fingerprint } } },
-  { item_id: 'control-1', event_type: 'delivery_attempted', actor_id: 'human-a', correlation_key: 'delivery:control-1', payload: { data: { dispatch_fingerprint: dispatchPreview.fingerprint } } },
-]
-const durableExpected = { controlItemId: 'control-1', roomCode: 'ABCDE', bridgeAuthorityId: 'bridge-a', localAuthorityId: 'terminal-a', fingerprint: dispatchPreview.fingerprint }
-ok(verifyDurableDispatchAuthority({ item: durableItem, events: durableEvents, expected: durableExpected }).humanActorId === 'human-a', 'authenticated durable rows bind the real human winner')
-const durableAttacks = [
-  [{ ...durableItem, session_code: 'OTHER' }, durableEvents, 'wrong room'],
-  [{ ...durableItem, bridge_authority_id: 'bridge-b' }, durableEvents, 'wrong bridge'],
-  [{ ...durableItem, local_authority_id: 'terminal-b' }, durableEvents, 'wrong local authority'],
-  [{ ...durableItem, resolution_payload: { dispatch_fingerprint: 'b'.repeat(64) } }, durableEvents, 'changed resolution fingerprint'],
-  [durableItem, durableEvents.map((event) => event.event_type === 'delivery_attempted' ? { ...event, actor_id: 'human-b' } : event), 'cross-actor delivery'],
-  [durableItem, [...durableEvents, { item_id: 'control-1', event_type: 'delivered', actor_id: 'human-a' }], 'replayed/final delivery'],
-  [durableItem, durableEvents.filter((event) => event.event_type !== 'delivery_attempted'), 'public broadcast without durable attempt'],
-]
-for (const [item, events, label] of durableAttacks) ok(!verifyDurableDispatchAuthority({ item, events, expected: durableExpected }).ok, `${label} cannot authorize a spawn`)
 
 
 // ── history:"conversation" (peer self across a runtime switch) ──

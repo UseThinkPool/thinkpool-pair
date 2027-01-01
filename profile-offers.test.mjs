@@ -400,8 +400,6 @@ test('propose_profile is Assistant-room only, and unknown room kind is not avail
   assert.equal(profileProposeRefusal({ kind: 'coding' }).code, 'coding_room')
   assert.equal(profileProposeRefusal({ kind: null }).code, 'room_kind_unknown')
   assert.equal(profileProposeRefusal({ kind: 'assistant', mode: 'plan' }).code, 'plan_mode')
-  assert.equal(profileProposeRefusal({ kind: 'assistant', flowRole: 'builder' }).code, 'lane_ineligible')
-  assert.equal(profileProposeRefusal({ kind: 'assistant', flowSessionId: 'flow-1' }).code, 'lane_ineligible')
   assert.equal(profileProposeRefusal({ kind: 'assistant', sliceType: 'review' }).code, 'lane_ineligible')
   assert.equal(profileProposeRefusal({ kind: 'assistant', scheduled: true }).code, 'lane_ineligible')
   assert.equal(profileProposeRefusal({ kind: 'assistant', spawnedBy: 'parent-1' }).code, 'lane_ineligible')

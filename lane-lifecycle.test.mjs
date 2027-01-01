@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BLOCKED_REASON, LIFECYCLE_STATE, canTransitionLifecycle, projectFlowLifecycle, projectLaneLifecycle, projectRecoveryWatermark } from './lane-lifecycle.mjs'
+import { BLOCKED_REASON, LIFECYCLE_STATE, canTransitionLifecycle, projectLaneLifecycle, projectRecoveryWatermark } from './lane-lifecycle.mjs'
 
 const S = Object.values(LIFECYCLE_STATE)
 
@@ -68,15 +68,10 @@ test('nested replay conflicts and unknown event kinds fail closed', () => {
   assert.equal(unknown.reason, BLOCKED_REASON.UNKNOWN_GAP)
 })
 
-test('blocked reasons and Flow adapter keep raw statuses as metadata', () => {
+test('blocked reasons name their cause', () => {
   assert.equal(projectLaneLifecycle({ pendingCount: 1 }).reason, BLOCKED_REASON.NEEDS_DECISION)
   assert.equal(projectLaneLifecycle({ stalled: true }).reason, BLOCKED_REASON.STALLED)
   assert.equal(projectLaneLifecycle({ offline: true }).reason, BLOCKED_REASON.OFFLINE)
-  assert.equal(projectFlowLifecycle('cancelled').state, LIFECYCLE_STATE.CANCELED)
-  assert.equal(projectFlowLifecycle('reviewing').state, LIFECYCLE_STATE.WORKING)
-  assert.equal(projectFlowLifecycle('reverted').state, LIFECYCLE_STATE.BLOCKED)
-  assert.equal(projectFlowLifecycle('done').state, LIFECYCLE_STATE.DONE)
-  assert.equal(projectFlowLifecycle('done').verified, false)
 })
 
 test('safe continuation only explains a blocked lane and cannot upgrade verification', () => {

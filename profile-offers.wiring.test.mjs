@@ -12,7 +12,7 @@ const bridge = read('bridge.mjs')
 const crossTerminal = read('cross-terminal.mjs')
 
 test('soft drains keep the same offer card; only a lane close withdraws it', () => {
-  const drain = bridge.slice(bridge.indexOf('function drainPending(s, { keepProfileOffers = false } = {}) {'), bridge.indexOf('function supersedePendingDispatch'))
+  const drain = bridge.slice(bridge.indexOf('function drainPending(s, { keepProfileOffers = false } = {}) {'), bridge.indexOf('// Switching a terminal to bypassPermissions must RETROACTIVELY'))
   assert.match(drain, /const plan = planPendingDrain\(s\.pending, \{ keepProfileOffers \}\)/)
   assert.match(drain, /if \(plan\.drainedIds\.length\) cancelPendingDurablePermissions\(s, plan\.drainedIds, 'permission_aborted'\)/)
   assert.match(drain, /s\.pending\.delete\(pendingId\)/)
@@ -64,7 +64,7 @@ test('propose_profile is Assistant-room only and carries the owner uid', () => {
 })
 
 test('an ignored offer card leaves the lane, every client, and the durable row at the turn limit', () => {
-  const source = bridge.slice(bridge.indexOf('function dropIgnoredProfileOffers(s) {'), bridge.indexOf('function supersedePendingDispatch'))
+  const source = bridge.slice(bridge.indexOf('function dropIgnoredProfileOffers(s) {'), bridge.indexOf('// Switching a terminal to bypassPermissions must RETROACTIVELY'))
   const calls = { cast: [], cancelled: [], notified: [], settled: [], announced: 0 }
   let dropped = []
   const drop = new Function('profileOfferStore', 'myServeUid', 'cancelPendingDurablePermissions', 'bcast', 'pendingResolution', 'announce', `${source}; return dropIgnoredProfileOffers`)(

@@ -426,8 +426,8 @@ function sanitizeProvenance (provenance) {
 // ── Lane helpers ─────────────────────────────────────────────────────────
 
 /** Lanes that may load or propose learned skills: ordinary Claude lanes only. */
-export function learnedSkillsEligible ({ runtime, flowRole, sliceType, scheduled } = {}) {
-  return runtime === 'claude' && !flowRole && sliceType !== 'review' && !scheduled
+export function learnedSkillsEligible ({ runtime, sliceType, scheduled } = {}) {
+  return runtime === 'claude' && sliceType !== 'review' && !scheduled
 }
 
 // Resolve the deepest existing ancestor through symlinks, then re-append the rest.

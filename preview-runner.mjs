@@ -1,6 +1,6 @@
-// thinkpool Flow — per-lane preview runtime.
+// Per-lane preview runtime.
 //
-// Each Flow lane builds its slice in its own git worktree (flow-worktree.mjs).
+// Each lane builds in its own git worktree.
 // The room UI iframes a LIVE preview of that slice, so the worktree dir needs to be
 // reachable over localhost. The MVP artifact is a self-contained index.html (no build
 // step), so a static file server is the universal case — Node http + fs + path, no deps

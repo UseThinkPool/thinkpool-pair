@@ -3,7 +3,7 @@
    contract test). Run: node --test bridge/agent-notify.test.mjs
 
    Contract rows (docs/specs/2026-07-09-code-notifications-rework.md):
-     · turn-done never fires for spawned / flow-lane / aborted / short turns
+     · turn-done never fires for spawned / aborted / short turns
      · needs-input fires only AFTER the grace window
      · needs-input retracts when the card resolves (any of the 3 paths) */
 import { test } from 'node:test'
@@ -26,11 +26,9 @@ function fakeTimers() {
 }
 
 // ── isUserFacingLane ──
-test('isUserFacingLane: plain + conductor lanes yes; workers, flow slices, and automations no', () => {
+test('isUserFacingLane: plain lanes yes; workers and automations no', () => {
   assert.equal(isUserFacingLane({}), true)
-  assert.equal(isUserFacingLane({ flowSessionId: 'f1' }), true)          // the conductor a human watches
   assert.equal(isUserFacingLane({ spawnedBy: 't-parent' }), false)       // Dispatch worker lane
-  assert.equal(isUserFacingLane({ flowSessionId: 'f1', flowTaskKey: 's2' }), false) // flow slice
   assert.equal(isUserFacingLane({ scheduleRunId: 'run-1' }), false)      // virtual Automations background runtime
   assert.equal(isUserFacingLane(null), false)
 })
@@ -44,9 +42,8 @@ test('turn-done: a long user-facing turn notifies', () => {
   assert.equal(done({ subtype: 'error_during_execution' }), true)   // error turns notify (neutral copy)
 })
 
-test('turn-done: never for a spawned worker lane or a flow slice lane', () => {
+test('turn-done: never for a spawned worker lane', () => {
   assert.equal(done({ entry: { spawnedBy: 't-parent' } }), false)
-  assert.equal(done({ entry: { flowSessionId: 'f', flowTaskKey: 's1' } }), false)
 })
 
 test('turn-done: never when the user pressed Stop (subtype aborted)', () => {

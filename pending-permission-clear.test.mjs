@@ -32,12 +32,11 @@ test('bypass clears only ordinary tool cards and retracts exactly those ids', ()
     { id: 'edit', payload: { toolName: 'Write', risk: 'medium' } },
     { id: 'plan', payload: { toolName: 'ExitPlanMode', risk: 'plan' } },
     { id: 'ask', payload: { toolName: 'AskUserQuestion', risk: 'ask' } },
-    { id: 'dispatch', payload: { toolName: 'mcp__thinkpool__spawn_terminal', risk: 'high', answerFormat: 'dispatch' } },
   ]
   const { s, resolved, broadcasts, cancels, notifier, deps } = harness(cards)
   makeAllowPending(deps.bcast, deps.cancelPendingDurablePermissions)(s)
   assert.deepEqual(resolved, [['bash', 'allow'], ['edit', 'allow']])
-  assert.deepEqual([...s.pending.keys()], ['plan', 'ask', 'dispatch'])
+  assert.deepEqual([...s.pending.keys()], ['plan', 'ask'])
   assert.deepEqual(broadcasts, [
     { event: 'code-perm', payload: { term: 'term-1', id: 'bash', decision: 'allow', name: 'agent' } },
     { event: 'code-perm', payload: { term: 'term-1', id: 'edit', decision: 'allow', name: 'agent' } },
@@ -56,12 +55,11 @@ test('acceptEdits clears only non-high edit cards and retracts exactly those ids
     { id: 'high-write', payload: { toolName: 'Write', risk: 'high' } },
     { id: 'plan', payload: { toolName: 'Write', risk: 'plan' } },
     { id: 'ask', payload: { toolName: 'Write', risk: 'ask' } },
-    { id: 'dispatch', payload: { toolName: 'Write', risk: 'medium', answerFormat: 'dispatch' } },
   ]
   const { s, resolved, broadcasts, cancels, notifier, deps } = harness(cards)
   makeAcceptEditsPending(deps.bcast, deps.cancelPendingDurablePermissions, new Set(acceptEditTools.split(',').map((v) => v.trim().replace(/^'|'$/g, ''))))(s)
   assert.deepEqual(resolved, [['write', 'allow'], ['edit', 'allow'], ['multi', 'allow'], ['notebook', 'allow']])
-  assert.deepEqual([...s.pending.keys()], ['bash', 'high-write', 'plan', 'ask', 'dispatch'])
+  assert.deepEqual([...s.pending.keys()], ['bash', 'high-write', 'plan', 'ask'])
   assert.deepEqual(broadcasts.map((item) => item.payload.id), ['write', 'edit', 'multi', 'notebook'])
   assert.ok(broadcasts.every((item) => item.event === 'code-perm' && item.payload.decision === 'allow' && item.payload.name === 'agent'))
   assert.deepEqual(cancels, [{ session: s, ids: ['write', 'edit', 'multi', 'notebook'], reason: 'permission_aborted' }])

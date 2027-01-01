@@ -21,7 +21,7 @@ test('bridge routes only ordinary, repo-less Claude lanes in personal rooms to t
   assert.match(bridge, /const assistantRoomNow = \(\) => isAssistantRoom\(roomKindCache\.peek\(\), personalRoomCache\.peek\(room\)\.personal\)/)
   assert.match(bridge, /if \(!isAssistantRoom\(kind, state\?\.personal\)\) return null/)
   assert.match(bridge, /personalMode: runtime === 'claude' \? \(\) => personalLaneNow\(entry\) : null/)
-  const prepare = bridge.slice(bridge.indexOf('prepareCwd: (!cwd && !flowSessionId && !flowTaskKey) ? () => {'))
+  const prepare = bridge.slice(bridge.indexOf('prepareCwd: !cwd ? () => {'))
   const personalAt = prepare.indexOf('personalLaneNow(entry)')
   const worktreeAt = prepare.indexOf('createManagedLaneWorktree(')
   assert.ok(personalAt > 0 && worktreeAt > personalAt, 'the personal folder is chosen before any worktree is cut')

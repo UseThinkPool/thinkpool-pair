@@ -21,7 +21,7 @@ const NON_CODE_EVENT_KINDS = new Set([
   // Agent SDK user-message provenance (session-recap.mjs origin stamp), not a Code event.
   'human',
   // Context manifest allow-list labels are metadata, not Code event producers.
-  'current_user_turn', 'room_now_delta', 'flow_slice_digest', 'approved_human_response',
+  'current_user_turn', 'room_now_delta', 'approved_human_response',
 ])
 const here = fileURLToPath(new URL('.', import.meta.url))
 const producedKinds = () => readdirSync(here)

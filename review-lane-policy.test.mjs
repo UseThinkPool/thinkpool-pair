@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { reviewLaneToolDecision, REVIEW_LANE_ALLOWED_TOOLS, REVIEW_LANE_ALLOWED_MCP_TOOLS } from './review-lane-policy.mjs'
+import { restoredReviewState, reviewLaneToolDecision, REVIEW_LANE_ALLOWED_TOOLS, REVIEW_LANE_ALLOWED_MCP_TOOLS } from './review-lane-policy.mjs'
 
 // Every allowlisted tool allows.
 test('review lane allows exactly the read-only allowlist', () => {
@@ -62,4 +62,20 @@ test('review lane denies a write to a path outside the repo', () => {
 test('review lane denies a missing tool name', () => {
   assert.equal(reviewLaneToolDecision({}).allow, false)
   assert.equal(reviewLaneToolDecision({ toolName: null }).allow, false)
+})
+
+// Records saved before 0.7.524 use the removed Flow names. A saved reviewer must never
+// come back writable because its role was stored under an old key.
+test('a reviewer saved by an older bridge is restored read-only with its pinned target', () => {
+  const snap = { taskKey: 'parent', sha: 'a'.repeat(40), cwd: '/repo' }
+  assert.deepEqual(restoredReviewState({ sliceType: 'review', flowReviewSnapshots: [snap] }), { sliceType: 'review', reviewSnapshots: [snap] })
+  assert.deepEqual(restoredReviewState({ sliceType: 'review', reviewSnapshots: [snap] }), { sliceType: 'review', reviewSnapshots: [snap] })
+  assert.equal(restoredReviewState({ flowRole: 'reviewer' }).sliceType, 'review')
+  assert.equal(restoredReviewState({ reviewSliceRoots: ['/repo'] }).sliceType, 'review')
+})
+
+test('ordinary and old worker records are not turned into reviewers', () => {
+  assert.deepEqual(restoredReviewState({ sliceType: null }), { sliceType: null, reviewSnapshots: [] })
+  assert.equal(restoredReviewState({ flowRole: 'builder', reviewSliceRoots: [] }).sliceType, undefined)
+  assert.equal(restoredReviewState({ flowSessionId: 'f', flowRole: 'conductor' }).sliceType, undefined)
 })

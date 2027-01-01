@@ -337,25 +337,3 @@ test('model projection keeps per-model efforts and fast mode', () => {
   assert.equal(claudeApiRetryStatus({ attempt: 1, error_status: null }), 'connection problem · retrying (attempt 1)')
 })
 
-test('review lanes: OS sandbox reaches the SDK and makes non-destructive Bash card-free', async () => {
-  const sandbox = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { denyWrite: ['/tmp/slice'] } }
-  const asked = []
-  const gate = () => ({ allow: true, reason: 'ok' })
-  const a = open({ mode: 'plan', reviewGate: gate, sandbox, requestPermission: async (r) => { asked.push(r.toolName); return 'deny' } })
-  await waitFor(() => queries.at(-1)?.options?.sandbox)
-  const hookA = queries.at(-1).options.hooks.PreToolUse[0].hooks[0]
-  assert.deepEqual(queries.at(-1).options.sandbox, sandbox)
-  const ok = await hookA({ tool_name: 'Bash', tool_input: { command: 'npm test' } })
-  assert.equal(ok.hookSpecificOutput.permissionDecision, 'allow')
-  const rm = await hookA({ tool_name: 'Bash', tool_input: { command: 'rm -rf build' } })
-  assert.equal(rm.hookSpecificOutput.permissionDecision, 'deny', 'destructive Bash still goes to a human')
-  a.s.end()
-
-  const b = open({ mode: 'plan', reviewGate: gate, requestPermission: async (r) => { asked.push(r.toolName); return 'deny' } })
-  await waitFor(() => queries.at(-1) && queries.at(-1).options?.sandbox === undefined)
-  const hookB = queries.at(-1).options.hooks.PreToolUse[0].hooks[0]
-  const carded = await hookB({ tool_name: 'Bash', tool_input: { command: 'npm test' } })
-  assert.equal(carded.hookSpecificOutput.permissionDecision, 'deny', 'without the sandbox the card path is unchanged')
-  assert.deepEqual(asked, ['Bash', 'Bash'])
-  b.s.end()
-})

@@ -1,5 +1,5 @@
 // Fixed, bridge-owned review checks. Models receive only { target, checkId }.
-// This is host execution parity with Claude/Codex Flow, not a malicious-code sandbox.
+// This is host execution parity with Claude/Codex, not a malicious-code sandbox.
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import os from 'node:os'

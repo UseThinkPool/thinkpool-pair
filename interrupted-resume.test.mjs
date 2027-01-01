@@ -57,19 +57,19 @@ test('a refused or throwing Codex send is reported unavailable, never armed fore
   assert.equal(throwing.pendingAutoResume, false)
 })
 
-test('stale Codex recovery launches the recap immediately for plain and Flow roles', () => {
-  for (const flowRole of [null, 'conductor', 'builder', 'reviewer']) {
-    const entry = { ...stub('codex'), flowRole, flushes: 0, flush() { this.flushes++ } }
-    assert.equal(recoverInterruptedTurn(entry, { resumable: false, recap: `recap:${flowRole || 'plain'}` }), 'recap-sent')
-    assert.deepEqual(entry.sent, [`recap:${flowRole || 'plain'}`])
+test('stale Codex recovery launches the recap immediately for every lane kind', () => {
+  for (const sliceType of [null, 'feature', 'review']) {
+    const entry = { ...stub('codex'), sliceType, flushes: 0, flush() { this.flushes++ } }
+    assert.equal(recoverInterruptedTurn(entry, { resumable: false, recap: `recap:${sliceType || 'plain'}` }), 'recap-sent')
+    assert.deepEqual(entry.sent, [`recap:${sliceType || 'plain'}`])
     assert.equal(entry.pendingRecap, null)
     assert.equal(entry.flushes, 1)
   }
 })
 
-test('resumable interrupted Flow roles continue exactly once', () => {
-  for (const flowRole of ['conductor', 'builder', 'reviewer']) {
-    const entry = { ...stub('codex'), flowRole }
+test('resumable interrupted lanes continue exactly once', () => {
+  for (const sliceType of ['feature', 'review']) {
+    const entry = { ...stub('codex'), sliceType }
     assert.equal(recoverInterruptedTurn(entry, { resumable: true, recap: 'unused' }), 'sent')
     assert.deepEqual(entry.sent, ['continue'])
     assert.equal(entry.pendingAutoResume, false)
@@ -140,9 +140,9 @@ function fakeCodexChild(onSpawn) {
   return child
 }
 
-test('stale resumed Codex process reopens fresh once, carries Flow role + recap, and never forks a third process', async () => {
+test('stale resumed Codex process reopens fresh once, carries review identity + recap, and never forks a third process', async () => {
   const calls = []
-  const role = { flowSessionId: 'flow-1', flowTaskKey: 'review-build', flowRole: 'reviewer', flowReviewTargets: ['build'] }
+  const role = { sliceType: 'review', reviewSnapshots: [{ taskKey: 'parent' }] }
   let activeEntry = null
   let staleEntry = null
 
@@ -188,7 +188,7 @@ test('stale resumed Codex process reopens fresh once, carries Flow role + recap,
   assert.equal(calls[1].includes('resume'), false)
   assert.match(calls[1].at(-1), /durable interrupted recap/)
   assert.deepEqual(
-    { flowSessionId: activeEntry.flowSessionId, flowTaskKey: activeEntry.flowTaskKey, flowRole: activeEntry.flowRole, flowReviewTargets: activeEntry.flowReviewTargets },
+    { sliceType: activeEntry.sliceType, reviewSnapshots: activeEntry.reviewSnapshots },
     role,
   )
 

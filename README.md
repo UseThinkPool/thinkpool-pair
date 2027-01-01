@@ -95,7 +95,7 @@ for this external processing. No local inference cache or transcript telemetry i
 
 The adapter uses `typesafe-ai/jev` at the fixed `/v1/evaluate` gateway endpoint.
 This is a provider model alias, not a pinned model version. Jev's relevance scores
-rank candidates only; they never approve tools, complete Flow gates, or authorize work.
+rank candidates only; they never approve tools or authorize work.
 Every result keeps its original local citation. The shortlist favors partial lexical
 matches and includes eight recent remaining excerpts; older evidence outside this
 shortlist can still be missed. A two-second deadline, gateway errors, invalid answers,
@@ -308,7 +308,6 @@ changed interaction; record the device/OS and result separately.
 | `TP_ANTHROPIC_BASE_URL` / `TP_ANTHROPIC_AUTH_TOKEN` / `TP_ANTHROPIC_MODEL` | Override the Claude-compatible provider without writing provider config |
 | `TP_CONTEXT_MAX` | Override the context-window size used by the room meter |
 | `TP_BROWSER_PATH` | Point preview capture at a non-standard Chrome/Chromium binary |
-| `TP_FLOW_OFF=1` | Disable Dispatch on this bridge (legacy environment-variable name) |
 | `TP_HOST_LIVE_LANES` | Lower the shared parent-and-worker host ceiling from its safety maximum of 12 |
 | `TP_SPAWN_OFF=1` | Disable agent-spawned worker lanes |
 | `TP_PAIRBUS_OFF=1` | Disable the paired-room bus |

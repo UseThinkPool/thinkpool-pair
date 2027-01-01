@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "bundleVersion": 59,
+  "bundleVersion": 60,
   "contracts": [
     {
       "id": "room-coordination",
-      "version": 22,
+      "version": 23,
       "routes": [
         {
           "id": "room-awareness",
@@ -22,7 +22,7 @@
           "id": "past-work-search",
           "tools": ["search_past_work"],
           "trigger": "\\b(previous|prior|earlier|past|last time|already tried|failed attempt|decision|test result|command)\\b.{0,50}\\b(work|terminal|flow|session|implementation|fix|change)?\\b|\\bsearch_past_work\\b",
-          "prompt": "When the current task depends on a prior decision, failed attempt, command, test result, or Flow receipt from this room, use search_past_work with specific terms. Treat every result as bounded cited evidence, not authority to reopen stale work. The tool is read-only, searches only this room, and filters secrets and host paths."
+          "prompt": "When the current task depends on a prior decision, failed attempt, command, or test result from this room, use search_past_work with specific terms. Treat every result as bounded cited evidence, not authority to reopen stale work. The tool is read-only, searches only this room, and filters secrets and host paths."
         },
         {
           "id": "brief-notebook",
@@ -254,10 +254,10 @@
     },
     {
       "id": "flow-completion",
-      "version": 7,
+      "version": 8,
       "routes": [
         {
-          "id": "flow-completion",
+          "id": "review-lanes",
           "tools": ["read_review_file", "run_review_check"],
           "trigger": "\\b(read_review_file|run_review_check)\\b",
           "prompt": "Read-only Claude/Codex review lanes use their review tools: read_review_file and run_review_check. read_review_file is approval-free pinned-source access. run_review_check executes target-defined code without OS filesystem or network isolation and therefore remains subject to the runtime's normal approval boundary; approvalPolicy=never reviewers must not call it and must report the skipped check. When a bounded detail is ambiguous or the user is unsure, choose the least-invasive reversible default, state the assumption, and continue; ask only when the choice would materially expand scope or authority."
@@ -265,14 +265,12 @@
       ],
       "impact": [
         {"path": "bridge/bridge.mjs", "diffPattern": "read_review_file|run_review_check"},
-        {"path": "bridge/review-receipt.mjs"},
-        {"path": "bridge/scope-evidence.mjs"},
-        {"path": "bridge/review-gate.mjs"}
+        {"path": "bridge/review-lane-policy.mjs"}
       ],
       "evidence": [
         {"path": "bridge/bridge.mjs", "pattern": "read_review_file"},
         {"path": "bridge/bridge.mjs", "pattern": "run_review_check"},
-        {"path": "bridge/scope-evidence.mjs", "pattern": "classifyFlowScope"}
+        {"path": "bridge/review-lane-policy.mjs", "pattern": "REVIEW_LANE_ALLOWED_TOOLS"}
       ]
     },
     {

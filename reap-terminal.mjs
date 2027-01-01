@@ -19,7 +19,7 @@
 // session; the bridge serves as the room owner or an authed grantee (codeAuthToken), so it
 // qualifies. Anon bridges (no token) skip — the client reap covers them.
 //
-// Scope guard: NEVER reap while shuttingDown — a late cleanupFlowLanes timer firing during
+// Scope guard: NEVER reap while shuttingDown — a late timer firing during
 // teardown / stand-down / restart must not delete rows. Dormant lanes across a restart are
 // the feature, not the leak.
 

@@ -29,16 +29,13 @@ export const SUMMARY_MAX = 200
 /* A lane is USER-FACING when a human opened it and is waiting on it.
    - spawnedBy: a Dispatch worker lane an agent fanned out. Its owner is
      another agent; the human never asked for it directly.
-   - flowTaskKey: a Flow slice lane. Same reasoning — the conductor collects
-     it, and a 12-lane flow would fan 12 banners at one person.
    - scheduleRunId: an Automations background runtime. Its state belongs to the
      virtual Automations surface, never the room terminal notification rail.
    Both run in inherited/bypass modes almost always, so they also rarely
-   raise permission cards. The conductor lane itself (flowSessionId but no
-   flowTaskKey) IS user-facing — that's the one a human is watching. */
+   raise permission cards. */
 export function isUserFacingLane(entry) {
   if (!entry) return false
-  return !entry.spawnedBy && !entry.flowTaskKey && !entry.scheduleRunId
+  return !entry.spawnedBy && !entry.scheduleRunId
 }
 
 /* Collapse whitespace, clip, ellipsize. Never throws on non-strings. */

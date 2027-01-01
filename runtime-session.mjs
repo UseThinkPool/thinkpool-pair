@@ -17,8 +17,8 @@ export function startStructuredSession(runtime, options) {
   const factory = FACTORIES[runtime]
   if (!factory) throw new Error(`Unsupported structured runtime: ${runtime}`)
   // A runtime may be a valid protocol adapter yet intentionally unavailable to
-  // Flow and structural review roles.  Reject before process launch.
-  if ((runtime === 'opencode' || runtime === 'antigravity') && (options?.flowRole || options?.sliceType === 'review' || options?.sliceType === 'plan')) {
+  // structural review roles.  Reject before process launch.
+  if ((runtime === 'opencode' || runtime === 'antigravity') && (options?.sliceType === 'review' || options?.sliceType === 'plan')) {
     throw new Error(`${runtime === 'antigravity' ? 'Antigravity' : 'OpenCode'} runtime selection rejected: structural_role_unsupported`)
   }
   // Every live adapter has a native interrupt boundary. Assert the semantic

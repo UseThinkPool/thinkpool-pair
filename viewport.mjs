@@ -18,7 +18,9 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { acquireBrowserJob } from './browser-job.mjs'
 import { previews, startPreview } from './preview-runner.mjs'
+import { designSourceIssue } from './design-edit.mjs'
 import {
+  DESIGN_SOURCE_MAP_FROZEN_SUFFIX,
   DESIGN_SOURCE_MAP_RELATIVE,
   MAX_DESIGN_SOURCE_MAP_BYTES,
 } from './design-source-contract.mjs'
@@ -778,8 +780,13 @@ export class ViewportManager {
     const snapshotPath = cardReady ? path.join(this.outbox, `${slug}--source.html`) : null
     if (snapshotPath) await fsp.writeFile(snapshotPath, snapshot)
     let manifestPath = null
+    let editIssue = null
     if (cardReady) {
-      const sourceMap = await resolvePreviewSourceMap(this.root)
+      // Freeze the source map beside the snapshot. The card is delivered after the
+      // final response and reopened much later, when this build may be gone.
+      const builtSourceMap = await resolvePreviewSourceMap(this.root)
+      const sourceMap = builtSourceMap ? path.join(this.outbox, `${slug}${DESIGN_SOURCE_MAP_FROZEN_SUFFIX}`) : null
+      if (sourceMap) await fsp.copyFile(builtSourceMap, sourceMap)
       const manifest = {
         slug, title: String(title || 'Viewport capture').slice(0, 120),
         desktop: captures.desktop.file, mobile: captures.mobile.file, ts: Date.now(),
@@ -788,12 +795,13 @@ export class ViewportManager {
         ...(sourceMap ? { sourceMap } : {}),
         ...correlation,
       }
+      editIssue = designSourceIssue(manifest, workspace, { box: this.outbox })
       manifestPath = path.join(this.outbox, `${slug}.json`)
       const tmp = `${manifestPath}.tmp`
       await fsp.writeFile(tmp, JSON.stringify(manifest))
       await fsp.rename(tmp, manifestPath)
     }
-    return { url, route: normalizedRoute, slug, manifestPath, captures, snapshotPath, cardReady }
+    return { url, route: normalizedRoute, slug, manifestPath, captures, snapshotPath, cardReady, editIssue }
   }
 
   async inspect({ route, viewport = 'mobile', selector, waitMs = 300 } = {}) {
@@ -847,7 +855,9 @@ export function createViewportTools({ tool, z, manager }) {
             fullPage: args?.fullPage !== false, waitMs: args?.waitMs ?? 300, card: args?.card === true,
           })
           const delivery = result.cardReady
-            ? 'The complete room preview card is queued after your final response.'
+            ? result.editIssue
+              ? `The room card is queued after your final response, but it will be VIEW ONLY, without Edit in Design: ${result.editIssue}. Fix that and capture again before you finish.`
+              : 'The complete room preview card is queued after your final response.'
             : 'This is verification evidence only; no room card was created.'
           const content = [{ type: 'text', text: `Captured ${Object.keys(result.captures).join(' + ')} for ${result.route}. ${delivery}` }]
           for (const [name, capture] of Object.entries(result.captures)) {

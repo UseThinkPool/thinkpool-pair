@@ -286,7 +286,7 @@ test('R15 — a recap can prove it already owns the checkpoint delivery path', (
 
 test('R16 — idle non-resumable bridge restores carry visible history into the fresh runtime exactly where safe', () => {
   const log = [you('Keep working from this terminal history.'), bot('I inspected the restore path.')]
-  const base = { log, carryRecap: null, resumable: false, interrupted: false, flowSessionId: null }
+  const base = { log, carryRecap: null, resumable: false, interrupted: false }
 
   const fresh = resolveIdleRestoreCarry(base)
   assert.match(fresh, /CONTEXT RESTORED/)
@@ -296,7 +296,6 @@ test('R16 — idle non-resumable bridge restores carry visible history into the 
 
   assert.equal(resolveIdleRestoreCarry({ ...base, resumable: true }), null, 'native resume already owns context')
   assert.equal(resolveIdleRestoreCarry({ ...base, interrupted: true }), null, 'interrupted recovery owns delivery')
-  assert.equal(resolveIdleRestoreCarry({ ...base, flowSessionId: 'flow-1' }), null, 'idle Flow lanes never replay work')
 
   const pending = buildRecapFromLog(log, RECAP_CAP, { reason: 'compact' })
   assert.equal(resolveIdleRestoreCarry({ ...base, resumable: true, carryRecap: pending }), pending,

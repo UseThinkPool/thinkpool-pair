@@ -18,8 +18,7 @@ test('structuredModeForSlice puts claude review lanes in bypassPermissions, not 
 
 test('structuredModeForSlice leaves Codex and Hermes review behaviour untouched', () => {
   assert.equal(structuredModeForSlice('codex', { sliceType: 'review', mode: 'bypassPermissions' }), 'review')
-  assert.equal(structuredModeForSlice('codex', { flowRole: 'reviewer', mode: 'bypassPermissions' }), 'review')
-  assert.equal(structuredModeForSlice('hermes', { flowRole: 'reviewer', mode: 'bypassPermissions' }), 'plan')
+  assert.equal(structuredModeForSlice('hermes', { sliceType: 'review', mode: 'bypassPermissions' }), 'plan')
   // A claude NON-review lane is unchanged (builder keeps its requested mode).
   assert.equal(structuredModeForSlice('claude', { sliceType: 'feature', mode: 'bypassPermissions' }), 'bypassPermissions')
 })

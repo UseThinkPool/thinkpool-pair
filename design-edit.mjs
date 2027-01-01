@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  DESIGN_SOURCE_MAP_FROZEN_SUFFIX,
   DESIGN_SOURCE_MAP_RELATIVE,
   DESIGN_SOURCE_MAP_VERSION,
   MAX_DESIGN_SOURCE_ENTRIES,
@@ -89,17 +90,36 @@ export function sourceRevision(source) {
   return crypto.createHash('sha256').update(String(source)).digest('hex').slice(0, 24)
 }
 
-export function resolveDesignSourceMap(file, previewRoot, workspaceRoot) {
+// Build output is disposable: lanes routinely delete or rebuild it, and the card
+// is delivered, reopened, and restored long after the capture. Check containment
+// without requiring the folder to still exist. Resolving the nearest surviving
+// ancestor keeps a symlink from pointing the preview root outside the workspace.
+function containedPreviewRoot(root, previewRoot) {
+  const target = path.resolve(root, previewRoot)
+  if (!isInside(root, target)) return null
+  for (let existing = target; ; existing = path.dirname(existing)) {
+    try { return isInside(root, fs.realpathSync(existing)) ? target : null }
+    catch { if (existing === root) return null }
+  }
+}
+
+// The map is trusted from exactly two places: the lane's private outbox, where
+// preview_capture freezes it beside the snapshot, or its fixed location in the
+// build output (manifests written before the map was frozen).
+export function resolveDesignSourceMap(file, previewRoot, workspaceRoot, box = null) {
   if (!file || !previewRoot || !workspaceRoot) return null
-  let sourceMapPath, expectedSourceMapPath, builtRoot, root, raw, parsed
+  let sourceMapPath, root, raw, parsed
   try {
     sourceMapPath = fs.realpathSync(file)
-    builtRoot = fs.realpathSync(previewRoot)
-    expectedSourceMapPath = fs.realpathSync(path.join(builtRoot, DESIGN_SOURCE_MAP_RELATIVE))
     root = fs.realpathSync(workspaceRoot)
     const stat = fs.statSync(sourceMapPath)
     if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_DESIGN_SOURCE_MAP_BYTES) return null
-    if (sourceMapPath !== expectedSourceMapPath || !isInside(root, builtRoot) || !isInside(builtRoot, sourceMapPath)) return null
+    const frozen = !!box && sourceMapPath.endsWith(DESIGN_SOURCE_MAP_FROZEN_SUFFIX) && isInside(fs.realpathSync(box), sourceMapPath)
+    if (!frozen) {
+      const builtRoot = fs.realpathSync(previewRoot)
+      const expected = fs.realpathSync(path.join(builtRoot, DESIGN_SOURCE_MAP_RELATIVE))
+      if (sourceMapPath !== expected || !isInside(root, builtRoot) || !isInside(builtRoot, sourceMapPath)) return null
+    }
     raw = fs.readFileSync(sourceMapPath, 'utf8')
     parsed = JSON.parse(raw)
   } catch { return null }
@@ -119,7 +139,12 @@ export function resolveDesignSourceMap(file, previewRoot, workspaceRoot) {
         sourcePath = fs.realpathSync(path.resolve(root, relative))
         const stat = fs.statSync(sourcePath)
         if (!stat.isFile() || stat.size > MAX_SOURCE_BYTES || !isInside(root, sourcePath)) return null
-      } catch { return null }
+      } catch (error) {
+        // One file deleted since the capture must not take the whole card down.
+        // Its elements lose their identity and fail closed as stale on their own.
+        if (error?.code === 'ENOENT') continue
+        return null
+      }
       files.set(relative, sourcePath)
     }
     const start = Number(value.start)
@@ -174,12 +199,9 @@ export function resolvePreviewDesignSource(manifest, workspaceRoot, box) {
   const captureKey = clean(manifest.captureKey, 1000)
   if (!route.startsWith('/') || !captureKey || captureKey !== JSON.stringify([previewRoot, route])) return null
   const source = fs.readFileSync(sourcePath, 'utf8')
-  let builtRoot = null
-  try {
-    builtRoot = fs.realpathSync(path.resolve(root, previewRoot))
-    if (!isInside(root, builtRoot)) return null
-  } catch { return null }
-  const sourceMap = manifest.sourceMap ? resolveDesignSourceMap(manifest.sourceMap, builtRoot, root) : null
+  const builtRoot = containedPreviewRoot(root, previewRoot)
+  if (!builtRoot) return null
+  const sourceMap = manifest.sourceMap ? resolveDesignSourceMap(manifest.sourceMap, builtRoot, root, outbox) : null
   const revision = sourceRevision(sourceMap ? `${source}\0${sourceMap.revision}` : source)
   const previewId = crypto.createHash('sha256')
     .update(`${root}\0${captureKey}\0${revision}`)
@@ -199,6 +221,22 @@ export function resolveManifestDesignSource(manifest, workspaceRoot, { box } = {
   if (!manifest || typeof manifest !== 'object') return null
   if (manifest.sourceKind === 'preview') return resolvePreviewDesignSource(manifest, workspaceRoot, box)
   return resolveDesignSource(manifest.source || manifest.html, workspaceRoot)
+}
+
+// Why a card would arrive without Edit in Design, in words the producing lane can
+// act on. Null means it is editable. Never include host paths: receipts are read
+// back into lane output.
+export function designSourceIssue(manifest, workspaceRoot, { box } = {}) {
+  if (resolveManifestDesignSource(manifest, workspaceRoot, { box })) return null
+  if (manifest?.sourceKind === 'preview') return 'the captured page or its preview root could not be verified inside this lane workspace'
+  const file = manifest?.source || manifest?.html
+  let sourcePath, root, stat
+  try { root = fs.realpathSync(workspaceRoot) } catch { return 'this lane workspace no longer exists' }
+  try { sourcePath = fs.realpathSync(file); stat = fs.statSync(sourcePath) } catch { return 'the HTML source file no longer exists' }
+  if (!isInside(root, sourcePath)) return 'the HTML source is outside this lane workspace'
+  if (!stat.isFile() || path.extname(sourcePath).toLowerCase() !== '.html') return 'the source is not an .html file'
+  if (stat.size > MAX_SOURCE_BYTES) return 'the HTML source is larger than 2 MB'
+  return 'the HTML source is inside a generated folder such as dist or build'
 }
 
 // Authored mockups keep two representations: the canonical workspace source the

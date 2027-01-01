@@ -188,7 +188,6 @@ test('eligibility, rate limit and prompt', () => {
   assert.equal(learnedSkillsEligible({ runtime: 'claude' }), true)
   assert.equal(learnedSkillsEligible({ runtime: 'codex' }), false)
   assert.equal(learnedSkillsEligible({ runtime: 'hermes' }), false)
-  assert.equal(learnedSkillsEligible({ runtime: 'claude', flowRole: 'builder' }), false)
   assert.equal(learnedSkillsEligible({ runtime: 'claude', sliceType: 'review' }), false)
   assert.equal(learnedSkillsEligible({ runtime: 'claude', scheduled: true }), false)
   let clock = 0

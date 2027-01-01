@@ -83,7 +83,7 @@ export function linkLocalEnvIntoWorktree({ root, dir, fsImpl = fs } = {}) {
   return linked
 }
 
-export function createManagedLaneWorktree({ terminalId, cwd = process.cwd(), baseSha = null, git = runGit, fsImpl = fs, fetch = true, onUpstream = null } = {}) {
+export function createManagedLaneWorktree({ terminalId, cwd = process.cwd(), git = runGit, fsImpl = fs, fetch = true, onUpstream = null } = {}) {
   const id = String(terminalId || '')
   const short = id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
   if (!short) throw new Error('terminal id required for managed worktree')
@@ -91,31 +91,19 @@ export function createManagedLaneWorktree({ terminalId, cwd = process.cwd(), bas
   if (!root) throw new Error('not a git repository')
   const dir = path.join(root, '.thinkpool', 'worktrees', `terminal-${short}`)
   const branch = `thinkpool/terminal/${short}`
-  // A checkpoint branch is deliberately not allowed to inherit the ordinary
-  // lane default (origin/main). Its source SHA was proved by the bridge before
-  // this helper is called, then verified again against this repository.
   // An ordinary lane branches from origin/HEAD — which is only as fresh as the last
   // fetch. Nothing else on the host fetches, so refresh it here (best-effort, bounded;
   // a failure is reported through onUpstream and the lane still opens on the last
   // known upstream).
-  if (baseSha == null && fetch) {
+  if (fetch) {
     const upstream = fetchUpstream({ root, git })
     try { onUpstream?.(upstream) } catch { /* reporting is optional */ }
   }
-  const base = baseSha == null ? resolveLaneBase({ root, git }) : resolveExactBase({ root, baseSha, git })
+  const base = resolveLaneBase({ root, git })
   fsImpl.mkdirSync(path.dirname(dir), { recursive: true })
   git(['worktree', 'add', '-b', branch, dir, base], root)
   linkLocalEnvIntoWorktree({ root, dir, fsImpl })
-  return { terminalId: id, root, dir, branch, ...(baseSha == null ? {} : { baseSha: base }) }
-}
-
-function resolveExactBase({ root, baseSha, git }) {
-  const requested = String(baseSha || '').trim().toLowerCase()
-  if (!/^[a-f0-9]{40}$/.test(requested)) throw new Error('exact base SHA required for checkpoint branch')
-  let resolved = ''
-  try { resolved = String(git(['rev-parse', '--verify', `${requested}^{commit}`], root) || '').trim().toLowerCase() } catch { /* fail closed below */ }
-  if (resolved !== requested) throw new Error('checkpoint base SHA is unavailable in this repository')
-  return requested
+  return { terminalId: id, root, dir, branch }
 }
 
 // Ordinary lanes should start from the repository's upstream default branch, not

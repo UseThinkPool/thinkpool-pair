@@ -1,4 +1,4 @@
-// Runtime-aware model routing for Flow and ordinary room cascades.
+// Runtime-aware model routing for spawned worker and review lanes.
 // Pure over the supplied environment/catalog so the bridge never sends a model slug
 // that the selected runtime did not advertise.
 
@@ -16,7 +16,7 @@ const HERMES_MODEL_ALIASES = Object.freeze({
   fable: 'nous:anthropic/claude-fable-5',
 })
 
-export function normalizeFlowRuntime(runtime, fallback = null) {
+export function normalizeLaneRuntime(runtime, fallback = null) {
   if (runtime === 'claude' || runtime === 'codex' || runtime === 'hermes') return runtime
   return fallback === 'claude' || fallback === 'codex' || fallback === 'hermes' ? fallback : null
 }
@@ -88,15 +88,15 @@ function firstVisibleMatching(catalog, patterns) {
   return undefined
 }
 
-export function flowLaneModelFor({ sliceType, runtime = 'claude', catalog = [], env = process.env } = {}) {
-  if (normalizeFlowRuntime(runtime, 'claude') === 'codex') {
-    const override = env.TP_FLOW_CODEX_LANE_MODEL
+export function laneModelFor({ sliceType, runtime = 'claude', catalog = [], env = process.env } = {}) {
+  if (normalizeLaneRuntime(runtime, 'claude') === 'codex') {
+    const override = env.TP_CODEX_LANE_MODEL
     if (override === 'inherit') return undefined
     if (override) return modelCatalogValues(catalog).has(override) ? override : undefined
     return firstVisible(sliceType === 'scaffold' ? CODEX_SCAFFOLD : CODEX_BALANCED, catalog)
   }
-  if (normalizeFlowRuntime(runtime, 'claude') === 'hermes') {
-    const override = env.TP_FLOW_HERMES_LANE_MODEL
+  if (normalizeLaneRuntime(runtime, 'claude') === 'hermes') {
+    const override = env.TP_HERMES_LANE_MODEL
     const visible = modelCatalogValues(catalog)
     if (override === 'inherit') return undefined
     if (override) return visible.has(override) ? override : undefined
@@ -105,36 +105,14 @@ export function flowLaneModelFor({ sliceType, runtime = 'claude', catalog = [], 
     if (sliceType === 'scaffold') return firstVisibleMatching(catalog, [/(?:luna|mini)/i])
     return firstVisibleMatching(catalog, [/terra/i, /(?:luna|mini)/i])
   }
-  const override = env.TP_FLOW_CLAUDE_LANE_MODEL || env.TP_FLOW_LANE_MODEL
+  const override = env.TP_CLAUDE_LANE_MODEL || env.TP_LANE_MODEL
   if (override === 'inherit') return undefined
   if (override) return override
   return CLAUDE_TIERS[sliceType] || 'opus'
 }
 
-export function flowConductorModelFor({ runtime = 'claude', originModel, catalog = [], env = process.env } = {}) {
-  if (normalizeFlowRuntime(runtime, 'claude') === 'codex') {
-    const override = env.TP_FLOW_CODEX_CONDUCTOR_MODEL
-    if (override === 'inherit') return undefined
-    const visible = modelCatalogValues(catalog)
-    if (override) return visible.has(override) ? override : undefined
-    return originModel && visible.has(originModel) ? originModel : undefined
-  }
-  if (normalizeFlowRuntime(runtime, 'claude') === 'hermes') {
-    const override = env.TP_FLOW_HERMES_CONDUCTOR_MODEL
-    const visible = modelCatalogValues(catalog)
-    if (override === 'inherit') return undefined
-    if (override) return visible.has(override) ? override : undefined
-    return originModel && visible.has(originModel) ? originModel : undefined
-  }
-  const override = env.TP_FLOW_CLAUDE_CONDUCTOR_MODEL || env.TP_FLOW_CONDUCTOR_MODEL
-  if (override === 'inherit') return undefined
-  // Claude non-regression: the conductor historically inherited the host default,
-  // not the invoking lane's selected model.
-  return override || undefined
-}
-
 export function spawnedLaneModelFor({ explicitModel, sliceType, runtime = 'claude', catalog = [], env = process.env } = {}) {
-  return explicitModel || flowLaneModelFor({ sliceType, runtime, catalog, env })
+  return explicitModel || laneModelFor({ sliceType, runtime, catalog, env })
 }
 
 export function resolveCodexModel(requested, catalog = []) {
@@ -152,7 +130,7 @@ export function resolveCodexModel(requested, catalog = []) {
  * balanced tier, then anything advertised. Undefined only for an empty catalog.
  */
 export function codexSpawnModelFor(requested, catalog = []) {
-  const known = resolveCodexModel(requested, catalog) || resolveCodexModel(process.env.TP_FLOW_CODEX_LANE_MODEL, catalog)
+  const known = resolveCodexModel(requested, catalog) || resolveCodexModel(process.env.TP_CODEX_LANE_MODEL, catalog)
   if (known) return known
   const accountDefault = (Array.isArray(catalog) ? catalog : []).find((model) => model?.isDefault === true)
   return resolveCodexModel(accountDefault?.value || accountDefault?.slug, catalog)

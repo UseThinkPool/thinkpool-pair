@@ -9,9 +9,8 @@
 // lane may run it. Deny-by-default: any tool name not explicitly allowlisted is denied, so an
 // unknown or future tool can never silently become writable/executable inside a review lane.
 //
-// Why not the folder-containment gate (review-gate.mjs)? That gate allows unmatched Bash and
-// writes OUTSIDE the reviewed roots (e.g. ~/.zshrc). A review lane must be read-only EVERYWHERE,
-// so its allowlist is name-based, not path-based.
+// The allowlist is name-based, not path-based: a review lane must be read-only EVERYWHERE,
+// not just inside the reviewed folder.
 
 // Non-mutating Claude Code tools. A review lane reads and searches; it never writes or runs.
 export const REVIEW_LANE_ALLOWED_TOOLS = new Set([
@@ -49,4 +48,18 @@ export function reviewLaneToolDecision ({ toolName, input: _input = {} } = {}) {
     return { allow: true, reason: `${name} is allowed in a read-only review lane (no permission card).` }
   }
   return { allow: false, reason: DENY_REASON }
+}
+
+/**
+ * Review identity for a lane restored from disk. Records written before 0.7.524 use the
+ * removed Flow names (flowRole, reviewSliceRoots, flowReviewSnapshots). A saved reviewer
+ * must come back read-only whichever names it was saved under.
+ */
+export function restoredReviewState (rec = {}) {
+  const snapshots = Array.isArray(rec.reviewSnapshots) ? rec.reviewSnapshots : rec.flowReviewSnapshots
+  const wasReviewer = rec.sliceType === 'review' || rec.flowRole === 'reviewer' || rec.reviewSliceRoots?.length > 0
+  return {
+    sliceType: wasReviewer ? 'review' : rec.sliceType,
+    reviewSnapshots: Array.isArray(snapshots) ? snapshots : [],
+  }
 }

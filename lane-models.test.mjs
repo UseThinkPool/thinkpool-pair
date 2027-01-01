@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { codexSpawnModelFor, flowLaneModelFor } from './lane-models.mjs'
+import { codexSpawnModelFor, laneModelFor } from './lane-models.mjs'
 import { codexModelsFromNativeList } from './codex-session.mjs'
 
-delete process.env.TP_FLOW_CODEX_LANE_MODEL
+delete process.env.TP_CODEX_LANE_MODEL
 
 // Observed model/list answers. The free one is a real account on Codex 0.180.0.
 const free = codexModelsFromNativeList([
@@ -33,7 +33,7 @@ test('a catalog without a marked default still yields an advertised model', () =
 })
 
 test('worker tiers follow renamed model families to their newest version', () => {
-  const lane = (sliceType, catalog) => flowLaneModelFor({ sliceType, runtime: 'codex', catalog, env: {} })
+  const lane = (sliceType, catalog) => laneModelFor({ sliceType, runtime: 'codex', catalog, env: {} })
   assert.equal(lane('scaffold', paid), 'gpt-6-luna')
   assert.equal(lane('review', paid), 'gpt-6.1-terra')
   assert.equal(lane('feature', ['gpt-6.1-terra', 'gpt-6.10-terra', 'gpt-6.2-terra']), 'gpt-6.10-terra')

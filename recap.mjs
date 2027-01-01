@@ -403,11 +403,10 @@ export function buildRecapFromLog(log, cap = RECAP_CAP, { reason = 'resume', inc
 // Decide whether an IDLE restored lane needs a text-layer carry. A persisted
 // carry (for example, a fallback compaction checkpoint) always wins. Otherwise
 // only an ordinary lane whose native runtime cannot resume receives a generated
-// recap. Interrupted turns have their own post-readiness recovery owner, and an
-// idle Flow lane must never replay old work into a fresh runtime.
-export function resolveIdleRestoreCarry({ carryRecap, resumable = false, interrupted = false, flowSessionId = null, log } = {}, cap = RECAP_CAP) {
+// recap. Interrupted turns have their own post-readiness recovery owner.
+export function resolveIdleRestoreCarry({ carryRecap, resumable = false, interrupted = false, log } = {}, cap = RECAP_CAP) {
   const pending = typeof carryRecap === 'string' && carryRecap.trim() ? carryRecap : null
   if (pending) return pending
-  if (resumable || interrupted || flowSessionId) return null
+  if (resumable || interrupted) return null
   return buildRecapFromLog(log, cap, { reason: 'restore' }) || null
 }

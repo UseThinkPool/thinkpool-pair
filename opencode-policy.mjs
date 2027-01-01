@@ -3,8 +3,7 @@ export const OPENCODE_SUPPORTED_SLICE_TYPES = Object.freeze(['scaffold', 'featur
 
 export const opencodeChildEnv = (env = {}) => Object.fromEntries(Object.entries(env).filter(([key]) => !SECRET_ENV.test(key)))
 
-export function opencodeRoleAdmission({ flowRole = null, sliceType = null } = {}) {
-  if (flowRole) return Object.freeze({ ok: false, code: 'flow_roles_unsupported' })
+export function opencodeRoleAdmission({ sliceType = null } = {}) {
   if (sliceType === 'review' || sliceType === 'plan') return Object.freeze({ ok: false, code: 'structural_role_unsupported' })
   if (sliceType && !OPENCODE_SUPPORTED_SLICE_TYPES.includes(sliceType)) return Object.freeze({ ok: false, code: 'slice_type_unsupported' })
   return Object.freeze({ ok: true, role: sliceType || 'ordinary' })

@@ -69,7 +69,7 @@ export const CODE_EVENT_REGISTRY = Object.freeze({
   'needs-resolved': E,
   continuation: E,
   'turn-done': E,
-  'flow-review-receipt': E,
+  'flow-review-receipt': E, // retired 2026-12-16; old transcripts still replay it
 })
 
 export const CODE_EVENT_KINDS = Object.freeze(Object.keys(CODE_EVENT_REGISTRY))

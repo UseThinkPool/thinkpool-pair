@@ -121,9 +121,9 @@ export function startAntigravitySession({
   mcpHttpFactory = startCodexMcpHttp, lazy = false, readApiKey = readAntigravityApiKey,
   probe = probeAntigravityRuntime, loginStatus = probeAntigravityLogin,
   crossPostGate = null, didSpawnTarget = null, crossRoomPostGate = null,
-  admitStart = null, onNativeTitle = null, flowRole = null, sliceType = null, spawned = false,
+  admitStart = null, onNativeTitle = null, sliceType = null, spawned = false,
 } = {}) {
-  if (flowRole || sliceType === 'review' || sliceType === 'plan') {
+  if (sliceType === 'review' || sliceType === 'plan') {
     throw new Error('Antigravity runtime selection rejected: structural_role_unsupported')
   }
   let activeCwd = cwd

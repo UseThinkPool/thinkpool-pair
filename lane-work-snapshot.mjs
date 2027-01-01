@@ -4,7 +4,7 @@ const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/
 const SHA = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/
 const RUNTIMES = new Set(['claude', 'codex', 'hermes'])
 const MODES = new Set(['default', 'acceptEdits', 'plan', 'review', 'bypassPermissions'])
-const ROLES = new Set(['main', 'worker', 'side', 'flow-builder', 'flow-reviewer', 'scheduled'])
+const ROLES = new Set(['main', 'worker', 'side', 'reviewer', 'scheduled'])
 const WORKTREE_STATES = new Set(['clean', 'dirty', 'unavailable'])
 const PRIVATE_TEXT = /(?:\r|\n|(?:^|[\\/])(?:Users|home|private|tmp|var|workspace)(?:[\\/]|$)|\.thinkpool[\\/]|(?:api[_-]?key|authorization|bearer|password|secret)\b)/i
 const MAX_CHANGED_FILES = 100_000
@@ -29,8 +29,7 @@ function cleanSha(value) {
 }
 
 function laneRole(entry = {}) {
-  if (entry.flowRole === 'reviewer' || entry.sliceType === 'review') return 'flow-reviewer'
-  if (entry.flowSessionId || entry.flowTaskKey || entry.flowRole === 'builder') return 'flow-builder'
+  if (entry.sliceType === 'review') return 'reviewer'
   if (entry.scheduleRunId) return 'scheduled'
   if (entry.sideParent) return 'side'
   if (entry.spawnedBy) return 'worker'
@@ -133,13 +132,9 @@ export function normalizeLaneWorkSnapshot(input) {
   const model = cleanLabel(rawIdentity.model)
   const mode = MODES.has(rawIdentity.mode) ? rawIdentity.mode : null
   const parentTerminalId = cleanIdentifier(rawIdentity.parentTerminalId)
-  const flowId = cleanIdentifier(rawIdentity.flowId)
-  const flowTaskKey = cleanIdentifier(rawIdentity.flowTaskKey)
   if (model) identity.model = model
   if (mode) identity.mode = mode
   if (parentTerminalId) identity.parentTerminalId = parentTerminalId
-  if (flowId) identity.flowId = flowId
-  if (flowTaskKey) identity.flowTaskKey = flowTaskKey
 
   const git = { worktreeState }
   const headSha = cleanSha(input.git?.headSha)
@@ -158,16 +153,13 @@ export function normalizeLaneWorkSnapshot(input) {
 }
 
 export function buildLaneWorkSnapshot(entry, { now = Date.now(), gitFacts } = {}) {
-  const parentTerminalId = entry?.sideParent
-    || (typeof entry?.spawnedBy === 'string' && !entry.spawnedBy.startsWith('flow:') ? entry.spawnedBy : null)
+  const parentTerminalId = entry?.sideParent || entry?.spawnedBy || null
   const identity = {
     runtime: entry?.runtime,
     model: entry?.model,
     mode: entry?.mode,
     laneRole: laneRole(entry),
     parentTerminalId,
-    flowId: entry?.flowSessionId,
-    flowTaskKey: entry?.flowTaskKey,
   }
   return normalizeLaneWorkSnapshot({
     version: 2,

@@ -6,7 +6,7 @@ import { adapterFailureReceipt, runRuntimeAdapterConformance, validateRuntimeAda
 import { createCompatibilityProfile, projectCompatibilityProfile } from './runtime-compatibility-profile.mjs'
 import { opencodeChildEnv, opencodePermissionOutcome, opencodeRoleAdmission } from './opencode-policy.mjs'
 import { startOpenCodeSession } from './opencode-session.mjs'
-import { structuredRuntimeMetadata, structuredRuntimeRoleSupported, structuredRuntimeSupportsFlow } from './runtime-registry.mjs'
+import { structuredRuntimeMetadata, structuredRuntimeRoleSupported } from './runtime-registry.mjs'
 import { runtimeSupportsCapability } from './runtime-contract.mjs'
 
 const fake = fileURLToPath(new URL('./fixtures/fake-acp-server.mjs', import.meta.url))
@@ -14,18 +14,16 @@ const waitFor = (predicate, timeoutMs = 3000) => new Promise((resolve, reject) =
   const started = Date.now(); const timer = setInterval(() => { if (predicate()) { clearInterval(timer); resolve() } else if (Date.now() - started > timeoutMs) { clearInterval(timer); reject(new Error('timed out')) } }, 10)
 })
 
-test('OpenCode is an ACP structured runtime but rejects Flow and structural review roles', () => {
+test('OpenCode is an ACP structured runtime but rejects structural review roles', () => {
   assert.equal(structuredRuntimeMetadata('opencode').command, 'opencode')
   assert.equal(structuredRuntimeMetadata('opencode').protocol, 'acp')
   assert.equal(structuredRuntimeMetadata('opencode').nativeModelCatalog, false)
-  assert.equal(structuredRuntimeSupportsFlow('opencode'), false)
   assert.equal(runtimeSupportsCapability('opencode', 'request_user_input'), false)
   assert.equal(runtimeSupportsCapability('opencode', 'request_permission'), true)
   assert.equal(structuredRuntimeRoleSupported('opencode', { sliceType: 'feature' }), true)
   assert.equal(structuredRuntimeRoleSupported('opencode', { sliceType: 'review' }), false)
-  assert.equal(structuredRuntimeRoleSupported('opencode', { flowRole: 'builder' }), false)
   assert.deepEqual(opencodeRoleAdmission({ sliceType: 'scaffold' }), { ok: true, role: 'scaffold' })
-  assert.equal(opencodeRoleAdmission({ flowRole: 'conductor' }).code, 'flow_roles_unsupported')
+  assert.equal(opencodeRoleAdmission({ sliceType: 'review' }).code, 'structural_role_unsupported')
 })
 
 test('OpenCode policy sanitizes secrets and fails closed for permission denial', () => {

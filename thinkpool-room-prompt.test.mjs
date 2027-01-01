@@ -110,7 +110,7 @@ test('every runtime reads current terminal image attachments directly', () => {
 
 test('shared thinkpool contract routes every room capability and honors explicit steering', () => {
   assert.match(THINKPOOL_PROMPT_BUNDLE.hash, /^[a-f0-9]{64}$/)
-  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 59)
+  assert.equal(THINKPOOL_PROMPT_BUNDLE.version, 60)
   assert.deepEqual(THINKPOOL_ROUTED_TOOLS, [
     'read_terminal', 'list_sessions', 'read_session', 'search_past_work', 'list_briefs', 'search_briefs', 'read_brief',
     'read_profile', 'update_profile', 'propose_profile', 'read_mcp_flight_recorder', 'project_intelligence', 'post_to_terminal', 'post_to_session', 'propose_skill',
@@ -291,7 +291,7 @@ test('all runtimes receive the bridge-derived terminal role before generic room 
 
   assert.match(bridge, /const terminalRolePrompt = \[buildTerminalRolePrompt\(\{/)
   assert.match(bridge, /promptBundle: THINKPOOL_PROMPT_BUNDLE/)
-  assert.match(bridge, /spawnedBy: entry\.spawnedBy,[\s\S]*?spawnDepth: entry\.spawnDepth,[\s\S]*?cascadeRole: entry\.cascadeRole,[\s\S]*?flowRole: entry\.flowRole/)
+  assert.match(bridge, /spawnedBy: entry\.spawnedBy,[\s\S]*?spawnDepth: entry\.spawnDepth,[\s\S]*?cascadeRole: entry\.cascadeRole,[\s\S]*?sideParent: entry\.sideParent/)
   assert.match(bridge, /const canOpenMainConductor = isIndependentMain && entry\.cascadeRole !== 'conductor'/)
   assert.match(bridge, /const canSpawnWorkers = isIndependentMain/)
   assert.match(bridge, /'open_main_terminal',[\s\S]*?spawnDepth: 0,[\s\S]*?cascadeRole: 'conductor',[\s\S]*?hop: 0/)

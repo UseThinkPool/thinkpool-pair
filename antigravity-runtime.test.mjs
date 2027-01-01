@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { structuredRuntimeForCommand, structuredRuntimeMetadata, structuredRuntimeRoleSupported, structuredRuntimeSupportsFlow } from './runtime-registry.mjs'
+import { structuredRuntimeForCommand, structuredRuntimeMetadata, structuredRuntimeRoleSupported } from './runtime-registry.mjs'
 import { runtimeSupportsCapability } from './runtime-contract.mjs'
 import { startStructuredSession } from './runtime-session.mjs'
 import {
@@ -86,9 +86,7 @@ test('Antigravity is a registered ACP structured runtime for ordinary lanes only
   assert.equal(meta.nativeModelCatalog, true)
   assert.equal(meta.canSteer, false)
   assert.equal(structuredRuntimeForCommand('/Users/x/.local/bin/agy'), 'antigravity')
-  assert.equal(structuredRuntimeSupportsFlow('antigravity'), false)
   assert.equal(structuredRuntimeRoleSupported('antigravity', { sliceType: 'review' }), false)
-  assert.equal(structuredRuntimeRoleSupported('antigravity', { flowRole: 'builder' }), false)
   assert.equal(structuredRuntimeRoleSupported('antigravity', { sliceType: 'feature' }), true)
   assert.equal(runtimeSupportsCapability('antigravity', 'terminal_interrupt'), true)
   assert.throws(() => startStructuredSession('antigravity', { sliceType: 'review', lazy: true }), /Antigravity runtime selection rejected: structural_role_unsupported/)

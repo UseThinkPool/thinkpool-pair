@@ -19,7 +19,7 @@ test('fresh web structured terminals request lazy boot at the open boundary', ()
 })
 
 test('the runtime policy may warm a missing session-derived catalog before the first turn', () => {
-  assert.match(source, /lazy: shouldDeferStructuredRuntime\(\{ runtime, defer, cwd, flowSessionId, flowTaskKey, models: entry\.models \}\)/)
+  assert.match(source, /lazy: shouldDeferStructuredRuntime\(\{ runtime, defer, cwd, models: entry\.models \}\)/)
 })
 
 test('legacy code-open terminals use the same lazy boot policy', () => {

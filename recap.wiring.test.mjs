@@ -6,11 +6,11 @@ import { appendCurrentPersonRequest, buildCheckpointFromLog, buildRecapFromLog, 
 const bridgeSource = readFileSync(new URL('./bridge.mjs', import.meta.url), 'utf8')
 
 // Delivery-timing wiring for the context-carry recap. bridge.mjs runs the bridge on import
-// and can't be imported by a test (see event-id.mjs note), so — like flow-review-gate.wiring
-// — this MIRRORS the exact three fragments the fix adds and drives them with a recording stub
+// and can't be imported by a test (see event-id.mjs note), so
+// this MIRRORS the exact three fragments the fix adds and drives them with a recording stub
 // session, so a refactor that breaks the timing (sends before the input stream is consumed,
 // double-fires, or drops the person's turn) trips here. The fragments pinned:
-//   • respawnStructured:      carryRecap = flowSessionId ? null : buildRecapFromLog(log, RECAP_CAP)
+//   • respawnStructured:      carryRecap = buildRecapFromLog(log, RECAP_CAP)
 //   • openStructured:         entry.pendingRecap = (typeof carryRecap === 'string' && carryRecap.trim()) ? carryRecap : null
 //   • onEvent init-`system`:  if (system && entry.pendingRecap) { const r=entry.pendingRecap; entry.pendingRecap=null; session.sendTurn(r) }
 //   • code-turn handler:      carried context is joined through appendCurrentPersonRequest,
@@ -24,7 +24,7 @@ function stubSession() {
 
 // respawnStructured + openStructured, reduced to the recap wiring.
 function respawn(lane) {
-  const carryRecap = lane.flowSessionId ? null : buildRecapFromLog(lane.log, RECAP_CAP, { reason: 'switch' })
+  const carryRecap = buildRecapFromLog(lane.log, RECAP_CAP, { reason: 'switch' })
   const entry = { session: stubSession(), pendingRecap: (typeof carryRecap === 'string' && carryRecap.trim()) ? carryRecap : null }
   return entry
 }
@@ -49,7 +49,7 @@ const convo = [
 ]
 
 test('W1 — provider switch: recap fires as the FIRST turn on init-system, exactly once', () => {
-  const entry = respawn({ log: convo, flowSessionId: null })
+  const entry = respawn({ log: convo })
   assert.ok(entry.pendingRecap, 'respawn armed the recap')
   // Session boots; the init `system` event arrives → recap delivered.
   onSystemEvent(entry)
@@ -63,7 +63,7 @@ test('W1 — provider switch: recap fires as the FIRST turn on init-system, exac
 })
 
 test('W2 — a human turn BEFORE init-system: recap prepended to that turn, one send, not two', () => {
-  const entry = respawn({ log: convo, flowSessionId: null })
+  const entry = respawn({ log: convo })
   onUserTurn(entry, 'actually, use a 5 minute TTL')
   assert.equal(entry.session.sent.length, 1, 'a single combined turn')
   assert.match(entry.session.sent[0], /CONTEXT CARRY/, 'recap is prepended')
@@ -75,15 +75,8 @@ test('W2 — a human turn BEFORE init-system: recap prepended to that turn, one 
   assert.equal(entry.session.sent.length, 1, 'init-system no-ops after the prepend consumed the recap')
 })
 
-test('W3 — flow lane switch carries NO recap (re-dispatches from artifacts, protocol untouched)', () => {
-  const entry = respawn({ log: convo, flowSessionId: 'flow-abc' })
-  assert.equal(entry.pendingRecap, null, 'no recap armed for a flow lane')
-  onSystemEvent(entry)
-  assert.equal(entry.session.sent.length, 0, 'flow lane gets no injected turn')
-})
-
 test('W4 — empty log → no recap armed, nothing injected', () => {
-  const entry = respawn({ log: [], flowSessionId: null })
+  const entry = respawn({ log: [] })
   assert.equal(entry.pendingRecap, null)
   onSystemEvent(entry)
   assert.equal(entry.session.sent.length, 0)
@@ -167,7 +160,7 @@ test('W10 — bridge restart wires idle non-resumable history into the one-shot 
   assert.ok(restoreStart >= 0)
   const restore = bridgeSource.slice(restoreStart, restoreStart + 7000)
   assert.match(restore, /const idleRestoreCarry = resolveIdleRestoreCarry\(\{/)
-  assert.match(restore, /carryRecap: rec\.carryRecap,[\s\S]*resumable,[\s\S]*interrupted: wasInterrupted,[\s\S]*flowSessionId: rec\.flowSessionId,[\s\S]*log: rec\.log \|\| \[\]/)
+  assert.match(restore, /carryRecap: rec\.carryRecap,[\s\S]*resumable,[\s\S]*interrupted: wasInterrupted,[\s\S]*log: rec\.log \|\| \[\]/)
   assert.match(restore, /carryRecap: journalRecovery \? null : \(wasInterrupted \? \(resumable \? null : recoveryRecap\) : idleRestoreCarry\)/)
 })
 
@@ -175,7 +168,7 @@ test('W11 — bridge assigns factual framing to switch, restore, and interrupted
   assert.match(bridgeSource, /buildRecapFromLog\(log, RECAP_CAP, \{ reason: 'switch' \}\)/)
   // The new agent is told the fuller record exists, and how to read it.
   assert.match(buildRecapFromLog([{ kind: 'you', text: 'hi' }], RECAP_CAP, { reason: 'switch' }), /read_terminal with terminal "self" and history "conversation".*\["actions"\].*\["reasoning"\]/)
-  assert.match(bridgeSource, /conversationIncludesFor\(args\?\.include, \{ reviewer: entry\.sliceType === 'review' \|\| entry\.flowRole === 'reviewer' \}\)/)
+  assert.match(bridgeSource, /conversationIncludesFor\(args\?\.include, \{ reviewer: entry\.sliceType === 'review' \}\)/)
   assert.match(bridgeSource, /buildRecapFromLog\(entry\.log, RECAP_CAP, \{ reason: 'restore' \}\)/)
   assert.match(bridgeSource, /buildRecapFromLog\(entry\.log, RECAP_CAP, \{ reason: 'interrupted' \}\)/)
   assert.match(bridgeSource, /buildRecapFromLog\(rec\.log \|\| \[\], RECAP_CAP, \{ reason: 'interrupted' \}\)/)

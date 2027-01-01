@@ -18,8 +18,8 @@ const imageBlock = (imagePath) => {
   return { type: 'image', mimeType, data: fs.readFileSync(imagePath).toString('base64') }
 }
 
-export function startOpenCodeSession({ cwd, model, resume, env = process.env, onEvent, requestPermission, command = OPENCODE_COMMAND, args = ['acp'], clientFactory = null, flowRole = null, sliceType = null, lazy = false, platform = process.platform } = {}) {
-  const admission = opencodeRoleAdmission({ flowRole, sliceType })
+export function startOpenCodeSession({ cwd, model, resume, env = process.env, onEvent, requestPermission, command = OPENCODE_COMMAND, args = ['acp'], clientFactory = null, sliceType = null, lazy = false, platform = process.platform } = {}) {
+  const admission = opencodeRoleAdmission({ sliceType })
   if (!admission.ok) throw new Error(`OpenCode runtime selection rejected: ${admission.code}`)
   let sessionId = resume || null; let client = null; let mapper = null; let started = false; let ended = false; let crashed = false; let active = false; let activeModel = model || null; let stderrTail = ''; let booting = null; let profile = null
   const emit = (event) => { try { onEvent?.(event) } catch { /* consumer isolation */ } }

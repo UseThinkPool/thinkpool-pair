@@ -41,17 +41,14 @@ test('builds a bounded worker snapshot without host or transcript data', () => {
   assert.equal(serialized.includes('secret.js'), false)
 })
 
-test('maps flow and side roles without treating flow dispatch refs as terminal parents', () => {
-  const flow = buildLaneWorkSnapshot({
+test('maps review and side roles to their parent terminal', () => {
+  const review = buildLaneWorkSnapshot({
     ...entry,
-    spawnedBy: 'flow:run-1',
-    flowSessionId: 'flow-1',
-    flowTaskKey: 'task-1',
-    flowRole: 'reviewer',
+    spawnedBy: 'terminal-owner',
+    sliceType: 'review',
   }, { gitFacts: { worktreeState: 'clean', headSha: sha } })
-  assert.equal(flow.identity.laneRole, 'flow-reviewer')
-  assert.equal(flow.identity.parentTerminalId, undefined)
-  assert.equal(flow.identity.flowId, 'flow-1')
+  assert.equal(review.identity.laneRole, 'reviewer')
+  assert.equal(review.identity.parentTerminalId, 'terminal-owner')
   const side = buildLaneWorkSnapshot({
     ...entry,
     spawnedBy: null,

@@ -50,16 +50,6 @@ function safeExcerpt(value) {
 
 function eventCandidates(event) {
   if (!event || typeof event !== 'object') return []
-  if (event.kind === 'flow-review-receipt') {
-    const scope = event.scope
-    return [
-      `Flow ${event.outcome || 'review'}: ${event.taskKey || ''}`,
-      ...(event.checks || []).map((line) => `Check: ${line}`),
-      ...(event.reasons || []).map((line) => `Finding: ${line}`),
-      ...((scope?.changed || []).map((line) => `Edited: ${line}`)),
-      ...((scope?.unexpected || []).map((line) => `Unexpected: ${line}`)),
-    ]
-  }
   if (event.kind === 'assistant') {
     const out = []
     for (const block of event.blocks || []) {

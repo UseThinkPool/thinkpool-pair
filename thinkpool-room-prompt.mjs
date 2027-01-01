@@ -152,14 +152,13 @@ export function createRoomContextSelector(roomContext) {
 
 // A caller can inspect the deterministic selection without retaining its raw
 // text. The manifest contains only allow-listed source kinds and safe refs.
-export function buildThinkPoolContextManifest({ currentUserTurn = '', roomNow = '', flowSliceDigest = null, approvedHumanResponse = null } = {}) {
+export function buildThinkPoolContextManifest({ currentUserTurn = '', roomNow = '', approvedHumanResponse = null } = {}) {
   const roomProjection = formatRoomContextProjection(roomNow)
   return buildContextManifest({
     promptBundle: THINKPOOL_PROMPT_BUNDLE,
     sources: [
       { kind: 'current_user_turn', value: currentUserTurn },
       { kind: 'room_now_delta', value: roomProjection },
-      ...(flowSliceDigest ? [{ kind: 'flow_slice_digest', value: flowSliceDigest, ref: { type: 'flow_digest', id: 'local' } }] : []),
       ...(approvedHumanResponse ? [{ kind: 'approved_human_response', value: approvedHumanResponse, ref: { type: 'control_item', id: 'approved' } }] : []),
     ],
   })
@@ -180,7 +179,7 @@ export function buildTerminalRolePrompt({ spawnedBy = null, spawnDepth = 0, casc
   }
   if (cascadeRole === 'conductor') {
     if (!spawnedBy && depth === 0) {
-      return 'TERMINAL ROLE (authoritative): You are an independent MAIN CASCADE CONDUCTOR TERMINAL opened through the room\'s top-level terminal lifecycle. You are not an Ensemble child, spawned sub-terminal, Side lane, or Flow lane. Keep decomposition and integration here. Open only worker SUB-TERMINALS with spawn_terminal, collect and verify their results, and leave finished lanes open until a person dismisses them with the Ensemble X. Never call close_terminal merely because work finished. Never call open_main_terminal yourself or delegate conductor responsibility to a worker.'
+      return 'TERMINAL ROLE (authoritative): You are an independent MAIN CASCADE CONDUCTOR TERMINAL opened through the room\'s top-level terminal lifecycle. You are not an Ensemble child, spawned sub-terminal, or Side lane. Keep decomposition and integration here. Open only worker SUB-TERMINALS with spawn_terminal, collect and verify their results, and leave finished lanes open until a person dismisses them with the Ensemble X. Never call close_terminal merely because work finished. Never call open_main_terminal yourself or delegate conductor responsibility to a worker.'
     }
     return `TERMINAL ROLE (authoritative): You are a MISCLASSIFIED ENSEMBLE SUB-TERMINAL at spawn depth ${Math.max(1, depth)}, owned by parent terminal ${parentRef}. A spawned lane can never be a Cascade conductor. Work directly as a worker, do not spawn terminals, and report that the parent must use open_main_terminal for a separate conductor.`
   }
@@ -204,4 +203,4 @@ export const CODEX_THINKPOOL_FIRST_TURN_PREAMBLE = [
 // Every top-level main can open every supported runtime. Hermes model selection
 // is acknowledged by the child ACP session before inference, so it is safe for a
 // Claude or Codex parent to request a visible Hermes lane.
-export const HERMES_VISIBLE_WORKER_FALLBACK_RULE = 'UNIVERSAL OPENER ROUTING: a top-level terminal of any runtime may use spawn_terminal or open_main_terminal to open Claude (including a connected Anthropic-compatible BYOK provider), Codex, or Hermes. For Hermes, omit model to use the isolated profile default or pass an ACP ID such as model="nous:z-ai/glm-5.2"; common GLM shorthand is normalized and the child acknowledges the selected model before inference. When the host has Antigravity installed, runtime="antigravity" opens a Google Gemini lane for ordinary scaffold, feature, or fix work only (never Flow or review); pass an exact model ID from its catalog or omit model. If a native Claude Code worker reports an account/provider authentication or subscription-access failure, treat the entire native Claude provider as unavailable for the rest of the task—do not retry Sonnet, Opus, or Haiku aliases on it. For a manual Claude-family review fallback, use runtime="hermes", the exact Nous Claude model suggested by read_terminal, mode="default", and sliceType="review". This fallback is permission-gated, not structurally read-only: instruct it not to edit, stop/deny any write request, and never call it Flow/reviewer safety. Never use hidden Hermes delegate_task.'
+export const HERMES_VISIBLE_WORKER_FALLBACK_RULE = 'UNIVERSAL OPENER ROUTING: a top-level terminal of any runtime may use spawn_terminal or open_main_terminal to open Claude (including a connected Anthropic-compatible BYOK provider), Codex, or Hermes. For Hermes, omit model to use the isolated profile default or pass an ACP ID such as model="nous:z-ai/glm-5.2"; common GLM shorthand is normalized and the child acknowledges the selected model before inference. When the host has Antigravity installed, runtime="antigravity" opens a Google Gemini lane for ordinary scaffold, feature, or fix work only (never review); pass an exact model ID from its catalog or omit model. If a native Claude Code worker reports an account/provider authentication or subscription-access failure, treat the entire native Claude provider as unavailable for the rest of the task—do not retry Sonnet, Opus, or Haiku aliases on it. For a manual Claude-family review fallback, use runtime="hermes", the exact Nous Claude model suggested by read_terminal, mode="default", and sliceType="review". This fallback is permission-gated, not structurally read-only: instruct it not to edit, stop/deny any write request, and never call it reviewer safety. Never use hidden Hermes delegate_task.'

@@ -99,7 +99,7 @@ export function codexDefaultCollaborationMode(model, effort) {
  * hobbled out-of-the-box. bypass gives a person-opened codex terminal parity
  * with how Claude lanes run. Claude keeps 'default' — its permission modes don't
  * gate network. Explicit modes (a person's pick, resume's persisted entry.mode,
- * a flow lane) always override this. spawn_terminal separately pins every worker
+ * a review lane) always override this. spawn_terminal separately pins every worker
  * to bypassPermissions as part of the autonomous-worker contract.
  */
 export function defaultModeForRuntime(runtime) {
@@ -460,7 +460,7 @@ export function codexPublishAccess({ cwd, env = process.env, tmpdir = os.tmpdir(
   }
 }
 
-export const CODEX_ROOM_CASCADE_REMINDER = 'thinkpool ROOM ROLE ENFORCEMENT: obey the authoritative TERMINAL ROLE and shared work-routing contract. Internal Codex collaboration workers and hidden in-process subagents are not thinkpool terminals. Use open_main_terminal or spawn_terminal only when the role and runtime policy permit it. Leaf, worker, Side, and managed Flow lanes work directly and must not delegate.'
+export const CODEX_ROOM_CASCADE_REMINDER = 'thinkpool ROOM ROLE ENFORCEMENT: obey the authoritative TERMINAL ROLE and shared work-routing contract. Internal Codex collaboration workers and hidden in-process subagents are not thinkpool terminals. Use open_main_terminal or spawn_terminal only when the role and runtime policy permit it. Leaf, worker, and Side lanes work directly and must not delegate.'
 export function buildCodexPrompt({ text, terminalRolePrompt, rolePrompt, roomContext, firstTurn = false, promptIndex = 0, forceFullReminder = false, turnCause = null }) {
   const context = typeof roomContext === 'function' ? roomContext() : roomContext
   const fullReminder = usesFullThinkPoolReminder({ promptIndex, forceFull: forceFullReminder, turnCause })

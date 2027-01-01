@@ -94,10 +94,10 @@ export function profileProposalGate({ proposals = 0 } = {}) {
 export const profileOffersAdvertisedForKind = (kind) => kind !== 'coding'
 
 /** Why propose_profile is refused right now, or null when it may run. */
-export function profileProposeRefusal({ kind, mode, flowRole, flowSessionId, flowTaskKey, sliceType, spawnedBy, scheduled } = {}) {
+export function profileProposeRefusal({ kind, mode, sliceType, spawnedBy, scheduled } = {}) {
   if (kind !== 'assistant') return { code: kind === 'coding' ? 'coding_room' : 'room_kind_unknown', message: 'propose_profile is only available in Assistant rooms.' }
   if (mode === 'plan') return { code: 'plan_mode', message: 'Plan mode can read the profile but cannot propose changes. Nothing was proposed.' }
-  if (flowRole || flowSessionId || flowTaskKey || sliceType === 'review' || spawnedBy || scheduled) {
+  if (sliceType === 'review' || spawnedBy || scheduled) {
     return { code: 'lane_ineligible', message: 'propose_profile is not available in this lane.' }
   }
   return null

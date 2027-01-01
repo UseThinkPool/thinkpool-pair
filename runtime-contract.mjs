@@ -2,8 +2,7 @@
 // transport; this module only admits the stable room-facing meaning.
 
 const RUNTIMES = Object.freeze(['claude', 'codex', 'hermes', 'opencode', 'antigravity'])
-// Antigravity receives thinkpool's room tools over ACP MCP (http) like Hermes,
-// but is not a Flow runtime.
+// Antigravity receives thinkpool's room tools over ACP MCP (http) like Hermes.
 const SUPPORT = Object.freeze({ claude: 'native', codex: 'native', hermes: 'native', antigravity: 'native' })
 const OPENCODE_PERMISSION_SUPPORT = Object.freeze({ ...SUPPORT, opencode: 'native' })
 const OPENCODE_RESUME_SUPPORT = Object.freeze({ ...SUPPORT, opencode: 'native' })
