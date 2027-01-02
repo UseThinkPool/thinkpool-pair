@@ -88,7 +88,7 @@ test('actual search handler awaits async archive reads and caps concurrent scans
   const held = new Promise(resolve => { release = resolve })
   const replies = []
   let scans = 0
-  const handle = handler('session-search-request', { name: 'host', room: 'r', termNames: {}, activeSessionSearches: 0, roomVisibleSessions: () => new Map([['t', {}]]), searchDurableSessionEventsAsync: async () => { scans++; await held; return { results: [], truncated: true, partial: true, bytesRead: 500 } }, bcast: (_event, payload) => replies.push(payload) })
+  const handle = handler('session-search-request', { name: 'host', room: 'r', termNames: {}, activeSessionSearches: 0, latestSessionSearch: new Map(), roomVisibleSessions: () => new Map([['t', {}]]), searchDurableSessionEventsAsync: async () => { scans++; await held; return { results: [], truncated: true, partial: true, bytesRead: 500 } }, bcast: (_event, payload) => replies.push(payload) })
   const request = { payload: { query: 'needle', requestId: 'proof' } }
   const pending = [handle(request), handle(request), handle(request)]
   assert.equal(scans, 2)
@@ -98,4 +98,19 @@ test('actual search handler awaits async archive reads and caps concurrent scans
   assert.equal(replies[1].bytesRead, 500)
   await handle(request)
   assert.equal(scans, 3)
+})
+
+test('a newer query from the same person cancels the older one, never the other person\'s', async () => {
+  const replies = []
+  const running = []
+  const handle = handler('session-search-request', { name: 'host', room: 'r', termNames: {}, activeSessionSearches: 0, latestSessionSearch: new Map(), roomVisibleSessions: () => new Map([['t', {}]]), searchDurableSessionEventsAsync: (_room, _terms, query, { cancelled }) => new Promise((resolve) => running.push({ query, cancelled, done: () => resolve({ results: [], truncated: false }) })), bcast: (_event, payload) => replies.push(payload.requestId) })
+  const ask = (to, requestId) => handle({ payload: { to, requestId, query: requestId } })
+  const first = ask('Maks', 'ne')
+  const other = ask('Ben', 'ben')
+  assert.deepEqual(running.map((search) => search.cancelled()), [false, false])
+  const busy = ask('Maks', 'needle')
+  assert.deepEqual(running.map((search) => search.cancelled()), [true, false])
+  running.forEach((search) => search.done())
+  await Promise.all([first, other, busy])
+  assert.deepEqual(replies, ['needle', 'ben'])
 })

@@ -12,8 +12,7 @@ test('ordinary lanes receive one bounded room-only past-work search tool', () =>
   assert.match(bridge, /pastWorkSearchCount \|\| 0\) >= 3/)
 })
 
-test('published bridge package carries both new privacy boundaries', () => {
-  assert.ok(pkg.files.includes('scope-evidence.mjs'))
+test('published bridge package carries the past-work search modules', () => {
   assert.ok(pkg.files.includes('past-work-search.mjs'))
   assert.ok(pkg.files.includes('jev-search.mjs'))
 })

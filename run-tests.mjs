@@ -97,6 +97,7 @@ const EXPLICIT_SUITE = [
   ['claude-session-resilience.test.mjs', MOCKS],
   ['claude-session-continuation.test.mjs', MOCKS],
   ['claude-session-recovery.test.mjs', MOCKS],
+  ['claude-liveness.test.mjs', MOCKS],
   ['claude-parity.test.mjs', MOCKS],
   ['haiku-suggest-provider.test.mjs', MOCKS],
   ['terminal-name.test.mjs', TEST],

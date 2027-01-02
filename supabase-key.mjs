@@ -10,7 +10,7 @@
    it said "safe to embed" — true about CONFIDENTIALITY (the web bundle ships the
    same value), silent about LIFECYCLE. Disable that key in the Supabase dashboard
    and every installed bridge, on every user's laptop, dies at the same instant —
-   and no server-side change repairs it, because Vercel env vars do not reach a
+   and no server-side change repairs it, because server env vars do not reach a
    program running on someone else's machine. It is the one failure in the repo
    our deploy pipeline cannot fix.
 

@@ -1169,7 +1169,7 @@ if (!await syncRealtimeAuth(supabase, codeAuthToken, SUPABASE_ANON) && codeAuthT
 
 refreshOwnerPlan()   // fire-and-forget on boot (codeAuthToken now set from env OR the stored login)
 
-// ── Pre-flight budget caps — spec docs/specs/2026-07-01-budget-caps.md (nexos steal #1).
+// ── Spend ledger ──
 // TP_BUDGET_OFF disables the spend-ledger path entirely (record_spend). The per-room output-
 // token CAP was removed (2026-07) — redundant for BYOK (the provider enforces spend limits),
 // a per-turn check_budget round-trip on every authed turn, and a fail-closed hazard. The
@@ -1826,6 +1826,7 @@ let deliveryCatchupNeeded = false
 let deliveryCatchupScheduled = false
 let deliveryCatchupTimer = null
 let activeSessionSearches = 0
+const latestSessionSearch = new Map()   // viewer name → their newest request id
 const retryDeliveryCatchup = () => {
   deliveryCatchupNeeded = true
   if (deliveryCatchupTimer) return
@@ -6666,14 +6667,18 @@ channel
       term,
       termName: termNames[term] || 'terminal',
     }))
+    // Typing sends one query after another. Only the newest one from each person counts.
+    const searcher = String(to || '')
+    latestSessionSearch.set(searcher, requestId)
+    const cancelled = () => latestSessionSearch.get(searcher) !== requestId
     if (activeSessionSearches >= 2) {
       bcast('session-search', { to, requestId, host: name, results: [], truncated: true, partial: true, reason: 'busy' })
       return
     }
     activeSessionSearches++
     try {
-      const result = await searchDurableSessionEventsAsync(room, terminals, query, { limit: 200 })
-      bcast('session-search', { to, requestId, host: name, ...result })
+      const result = await searchDurableSessionEventsAsync(room, terminals, query, { limit: 200, cancelled })
+      if (!cancelled()) bcast('session-search', { to, requestId, host: name, ...result })
     } catch {
       bcast('session-search', { to, requestId, host: name, results: [], truncated: true, partial: true, reason: 'unavailable' })
     } finally { activeSessionSearches-- }

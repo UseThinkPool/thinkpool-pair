@@ -1470,6 +1470,7 @@ export function startCodexSession({ cwd, model, models = [], serviceTier: initia
       }
     },
     get usageSnapshot() { return latestUsageSnapshot },
+    get lastLivenessAt() { return lastEvtTs },   // the watchdog's clock, read by laneStatusOf
     get turnActive() { return turnActive || compactActive },
     // A room tool that waits for a person (opening the first worker) is not a stall.
     async holdForPerson(promise) {

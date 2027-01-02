@@ -571,7 +571,7 @@ export async function runAccount(SUPABASE_URL, SUPABASE_ANON) {
   // (code-mockup, whip L16). Refreshed below; pushed to live children on rotation.
   let currentAccessToken = session.access_token || null
 
-  // No plan-refusal here (Contract C-CODE-2′, spec 2026-06-25-code-free-launch).
+  // No plan-refusal here (Contract C-CODE-2′).
   // /code is now a metered free tier, not Pro-only: a free account can legitimately
   // own sessions (within its monthly quota, or during the launch window). The cost
   // brake moved to session CREATION — start_code_session enforces the quota/window

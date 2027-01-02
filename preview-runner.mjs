@@ -5,15 +5,13 @@
 // reachable over localhost. The MVP artifact is a self-contained index.html (no build
 // step), so a static file server is the universal case — Node http + fs + path, no deps
 // (this is published as the `thinkpool-pair` npm package; new deps are not on the table).
-//
-// Spec: docs/specs/2026-06-29-thinkpool-flow.md (Step 3).
 
 import http from 'node:http'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 
-// Module-level registry of live previews so cleanup (flow cancel / shutdown) can sweep
+// Module-level registry of live previews so cleanup (lane close / shutdown) can sweep
 // every server without each caller tracking handles. id → { server, url, stop }.
 export const previews = new Map()
 

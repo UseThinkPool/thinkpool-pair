@@ -11,7 +11,6 @@
    not a GPT/Gemini path, despite what this file used to claim.
    A bare OpenAI/Gemini/Groq key is DETECTED so we can guide the user to
    a gateway instead of failing silently.
-   Spec: docs/specs/2026-06-28-byok-only-two-tier-pivot.md (addendum)
    ───────────────────────────────────────────────────────────── */
 
 // Providers whose endpoint speaks the Anthropic Messages API → usable directly

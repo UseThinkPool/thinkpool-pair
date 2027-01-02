@@ -176,11 +176,15 @@ const eventsIndex = (room, id) => terminalFile(room, id, '.events.index.json')
 const PAGE_READ_CHUNK = 64 * 1024
 const PAGE_READ_LIMIT = 1024 * 1024
 const PAGE_EVENT_LIMIT = 5_000
-const SEARCH_READ_CHUNK = 16 * 1024
-const SEARCH_MAX_BYTES = 8 * 1024 * 1024
-const SEARCH_MAX_EVENTS = 50_000
+const PAGE_SEEK_LIMIT = 16 * 1024 * 1024
+// Find text in room must reach the first message of a long room. The old 100 ms and
+// 8 MB stopped after the newest few hundred events. Every chunk yields to the event
+// loop, so the wall clock bounds the total work, not how long anything else waits.
+const SEARCH_READ_CHUNK = 64 * 1024
+const SEARCH_MAX_BYTES = 1024 * 1024 * 1024
+const SEARCH_MAX_EVENTS = 200_000
 const SEARCH_MAX_RESULTS = 200
-const SEARCH_DEADLINE_MS = 100
+const SEARCH_DEADLINE_MS = 4_000
 const MAX_RECORD_BYTES = 256 * 1024
 const INDEX_POINT_EVENTS = 64
 const INDEX_POINT_BYTES = 128 * 1024
@@ -437,7 +441,7 @@ function boundedTailPage(room, id, beforeSeq, rawLimit, index) {
   const size = fs.statSync(file).size
   const floor = index?.epochStart || 0
   const point = beforeSeq == null ? null : index?.points.find((entry) => entry.seq > beforeSeq)
-  let end = point?.offset ?? size, carry = Buffer.alloc(0), discarding = false, bytes = 0, events = 0, found = []
+  let end = point?.offset ?? size, carry = Buffer.alloc(0), discarding = false, bytes = 0, sought = 0, events = 0, found = []
   let newestSeq = null, epochBoundary = false, budgetHit = false
   const fd = fs.openSync(file, 'r')
   try {
@@ -445,7 +449,9 @@ function boundedTailPage(room, id, beforeSeq, rawLimit, index) {
       const start = Math.max(floor, end - Math.min(PAGE_READ_CHUNK, PAGE_READ_LIMIT - bytes))
       const buffer = Buffer.alloc(end - start)
       fs.readSync(fd, buffer, 0, buffer.length, start)
-      bytes += buffer.length
+      // A seek point lies just past the page, but the records in between can be larger
+      // than the whole budget. Getting to the first wanted event must not spend it.
+      if (!point || found.length || (sought += buffer.length) > PAGE_SEEK_LIMIT) bytes += buffer.length
       const split = reverseLineBuffers(buffer, carry, discarding)
       carry = split.carry
       discarding = split.discarding
@@ -524,6 +530,19 @@ const searchResultOrder = (a, b) =>
   String(a.termName || '').localeCompare(String(b.termName || '')) ||
   (Number(a.seq) || 0) - (Number(b.seq) || 0)
 
+// Nearly all archive bytes are tool calls and their output, which search never shows.
+// Recognise those records by their first bytes and take the seq from their last ones,
+// without parsing them. null = not one of them, or not sure: parse it.
+const TOOL_RESULT_HEAD = Buffer.from('{"kind":"tool_result",')
+const ASSISTANT_HEAD = Buffer.from('{"kind":"assistant",')
+const TEXT_BLOCK = Buffer.from('"type":"text"')
+const startsWith = (line, head) => line.length > head.length && line.subarray(0, head.length).equals(head)
+function unsearchableSeq(line) {
+  if (!startsWith(line, TOOL_RESULT_HEAD) && !(startsWith(line, ASSISTANT_HEAD) && !line.includes(TEXT_BLOCK))) return null
+  const seq = /,"seq":(\d+)\}$/.exec(line.toString('latin1', Math.max(0, line.length - 40)))
+  return seq ? Number(seq[1]) : null
+}
+
 const afterEventLoopTurn = () => new Promise((resolve) => setImmediate(resolve))
 
 // The bridge must await this. Reads are chunked through fs.promises and yield after
@@ -538,7 +557,10 @@ export async function searchDurableSessionEventsAsync(room, terminals, query, op
   const maxEvents = Math.max(1, Math.min(SEARCH_MAX_EVENTS, Number(options.maxEvents) || SEARCH_MAX_EVENTS))
   const deadlineMs = Math.max(1, Math.min(5_000, Number(options.deadlineMs) || SEARCH_DEADLINE_MS))
   const deadline = Date.now() + deadlineMs
-  const state = { bytes: 0, events: 0, partial: false, truncated: false }
+  // `partial`: something was left out. `stop`: the budget is spent, so read no further.
+  // One oversized record is only the first: the other terminals still get searched.
+  const state = { bytes: 0, events: 0, partial: false, truncated: false, stop: false }
+  const stop = () => { state.partial = true; state.stop = true }
   const results = [], seen = new Set()
   let resultBytes = 2
   const add = (event, terminal, row) => {
@@ -552,7 +574,7 @@ export async function searchDurableSessionEventsAsync(room, terminals, query, op
     const excerpt = text.slice(Math.max(0, match - 240), Math.min(text.length, match + needle.length + 560))
     const result = { key, term: terminal.term, termName: terminal.termName || 'terminal', cid: event.cid || null, seq: Number.isSafeInteger(event.seq) ? event.seq : null, epoch: Number.isSafeInteger(event.epoch) ? event.epoch : 0, ts: Number(event.ts) || 0, kind: event.kind, by: event.by || null, text: excerpt }
     const bytes = Buffer.byteLength(JSON.stringify(result)) + 1
-    if (resultBytes + bytes > 120_000) { state.truncated = true; state.partial = true; return }
+    if (resultBytes + bytes > 120_000) { state.truncated = true; stop(); return }
     resultBytes += bytes
     results.push(result)
     results.sort(searchResultOrder)
@@ -561,7 +583,7 @@ export async function searchDurableSessionEventsAsync(room, terminals, query, op
   try {
     for (const input of terminals || []) {
       const term = String(input?.term || '')
-      if (!safeTerminalId(term) || state.partial) continue
+      if (!safeTerminalId(term) || state.stop) continue
       const terminal = { term, termName: input.termName || 'terminal' }
       const file = eventsLog(room, term)
       let stat
@@ -573,10 +595,10 @@ export async function searchDurableSessionEventsAsync(room, terminals, query, op
       let fd
       try {
         fd = await fs.promises.open(file, 'r')
-        while (end > floor && !epochBoundary) {
-          if (state.bytes >= maxBytes || state.events >= maxEvents || Date.now() >= deadline) { state.partial = true; break }
+        while (end > floor && !epochBoundary && !state.stop) {
+          if (options.cancelled?.() || state.bytes >= maxBytes || state.events >= maxEvents || Date.now() >= deadline) { stop(); break }
           const size = Math.min(SEARCH_READ_CHUNK, end - floor, maxBytes - state.bytes)
-          if (size <= 0) { state.partial = true; break }
+          if (size <= 0) { stop(); break }
           const start = end - size
           const buffer = Buffer.allocUnsafe(size)
           const { bytesRead } = await fd.read(buffer, 0, size, start)
@@ -588,15 +610,17 @@ export async function searchDurableSessionEventsAsync(room, terminals, query, op
             const line = split.lines[i]
             if (!line.length) continue
             if (line.length > MAX_RECORD_BYTES) { state.partial = true; continue }
+            const skippedSeq = unsearchableSeq(line)
             let event
-            try { event = JSON.parse(line.toString('utf8')) } catch { continue }
+            if (skippedSeq != null) event = { seq: skippedSeq }
+            else try { event = JSON.parse(line.toString('utf8')) } catch { continue }
             state.events++; row++
             if (typeof event?.seq === 'number') {
               if (newestSeq != null && event.seq >= newestSeq) { epochBoundary = true; break }
               newestSeq = event.seq
             }
             add(event, terminal, row)
-            if (state.events >= maxEvents) { state.partial = true; break }
+            if (state.stop || state.events >= maxEvents) { stop(); break }
           }
           end = start
           // A 16 KiB chunk bounds parsing work. Yield explicitly
@@ -606,7 +630,7 @@ export async function searchDurableSessionEventsAsync(room, terminals, query, op
         // The first split fragment is held as carry because every other chunk
         // begins mid-line. At the physical floor it is a complete first record.
         if (discarding) state.partial = true
-        if (!state.partial && !epochBoundary && end === floor && carry.length) {
+        if (!state.stop && !epochBoundary && end === floor && carry.length) {
           if (carry.length > MAX_RECORD_BYTES) state.partial = true
           else {
             try {

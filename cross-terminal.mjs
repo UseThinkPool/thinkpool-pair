@@ -89,6 +89,7 @@ export const readTerminalTurnBudgetDecision = ({
 // keep the displayed age current without a broadcast every second.
 export const LANE_STATUS = {
   stuckAfterMs: 90_000,       // matches the structured-turn stall watchdog
+  toolStuckAfterMs: 300_000,  // an unfinished tool may be silent until the watchdog's force-stop mark
   repeatedFailureCount: 2,
   failureWindow: 12,
 }
@@ -141,6 +142,32 @@ export const settleLaneControl = (entry, now = Date.now()) => {
   return true
 }
 
+// A tool call with no result yet explains silence: most commands print nothing
+// until they finish. Plan updates are mapped to TodoWrite and never get a result.
+const hasOpenTool = (log) => {
+  const finished = new Set()
+  for (let i = log.length - 1; i >= 0; i--) {
+    const e = log[i]
+    if (e?.kind === 'result' || e?.kind === 'error') return false
+    if (e?.kind === 'tool_result') finished.add(e.toolUseId)
+    else if (e?.kind === 'assistant' && Array.isArray(e.blocks)
+      && e.blocks.some((b) => b?.type === 'tool_use' && b.id && b.name !== 'TodoWrite' && !finished.has(b.id))) return true
+  }
+  return false
+}
+
+// Silence in the transcript is not silence from the runtime. `lastLivenessAt` is
+// the session's own watchdog clock (tool heartbeats, streaming, token progress),
+// so the roster and the watchdog agree on what counts as alive. The displayed
+// action age stays the age of the last visible event.
+const laneIsSilent = (entry, log, lastActionAt, now, limits) => {
+  if (lastActionAt == null) return false
+  const aliveAt = Math.max(lastActionAt, Number(entry?.session?.lastLivenessAt) || 0)
+  const quietMs = now - aliveAt
+  if (quietMs < limits.stuckAfterMs) return false
+  return quietMs >= limits.toolStuckAfterMs || !hasOpenTool(log)
+}
+
 export const laneStatusOf = (entry = {}, now = Date.now(), limits = LANE_STATUS) => {
   const baseLog = Array.isArray(entry?.log) ? entry.log : []
   const log = baseLog.slice(-limits.failureWindow)
@@ -169,7 +196,7 @@ export const laneStatusOf = (entry = {}, now = Date.now(), limits = LANE_STATUS)
   let statusFlag = null, statusReason = null
   if (pendingCount > 0) {
     statusFlag = 'BLOCKED'; statusReason = 'waiting for input'
-  } else if (entry?.stalled || (busy && !entry?.compacting && !entry?.compactingAt && lastActionAgeMs != null && lastActionAgeMs >= limits.stuckAfterMs)) {
+  } else if (entry?.stalled || (busy && !entry?.compacting && !entry?.compactingAt && laneIsSilent(entry, log, lastActionAt, now, limits))) {
     statusFlag = 'STUCK'; statusReason = 'no events while busy'
   } else if (failures >= limits.repeatedFailureCount) {
     statusFlag = 'BLOCKED'; statusReason = 'repeated errors'

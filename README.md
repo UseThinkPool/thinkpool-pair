@@ -293,8 +293,7 @@ WebKit viewport, touch/click, and session-isolation checks. Use
 `npm run test:browser -- --engine=chromium` on older Macs without supported
 WebKit. `TP_BROWSER_PATH` also selects an installed Chrome for the app tests
 and Design helpers when bundled Chromium cannot run on the host. CI installs
-both pinned Playwright engines and runs the existing landing focus and Lynx
-request-lifecycle app tests under WebKit (`TP_TEST_BROWSER_ENGINE=webkit`).
+both pinned Playwright engines and runs the landing focus tests under WebKit (`TP_TEST_BROWSER_ENGINE=webkit`).
 Safari-sensitive releases still require a real-device check of login, keyboard/focus, scrolling, and the
 changed interaction; record the device/OS and result separately.
 

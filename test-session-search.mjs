@@ -9,6 +9,7 @@ process.env.TP_PAIR_ROOT = TMP
 
 const {
   appendDurableEvents,
+  readDurablePage,
   searchDurableSessionEventsAsync,
 } = await import('./session-store.mjs')
 
@@ -90,8 +91,30 @@ const largeBytes = fs.statSync(largeLog).size
 ok(largeBytes > 53_000_000 && bounded.results.length > 0 && bounded.results.length <= 200 && bounded.truncated === true && bounded.partial === true,
   'S7a 50k fallback search reports truthful partial capped results')
 ok(bounded.bytesRead <= 8 * 1024 * 1024 && bounded.eventsRead <= 50_000,
-  'S7b fallback search declares and obeys byte/event bounds')
+  'S7b fallback search stops once the response is full')
 ok(eventLoopYielded, 'S7c fallback search yields to the event loop between archive chunks')
+
+// S8: the first message of a long terminal, behind more tool output than the old
+// 100 ms / 8 MB allowed, and in a room where another terminal holds a giant record.
+const tool = (seq) => ({ kind: 'tool_result', toolUseId: `t${seq}`, content: [{ type: 'text', text: `output ${'y'.repeat(8000)}` }], ts: seq, cid: `tool-${seq}`, seq })
+appendDurableEvents(ROOM, 'giant', [{ kind: 'you', seq: 1, cid: 'giant-1', ts: 1, text: 'keel before the giant' }, { ...tool(2), content: 'z'.repeat(300 * 1024) }, tool(3)])
+appendDurableEvents(ROOM, 'deep', [{ kind: 'you', seq: 1, cid: 'deep-1', ts: 1, text: 'lay the keel first' }])
+for (let start = 2; start < 3000; start += 500) appendDurableEvents(ROOM, 'deep', Array.from({ length: 500 }, (_, i) => tool(start + i)))
+const deep = await searchDurableSessionEventsAsync(ROOM, [{ term: 'giant' }, { term: 'deep' }], 'keel')
+ok(deep.bytesRead > 20_000_000 && deep.results.some((result) => result.cid === 'deep-1'), 'S8a finds the first message of a long terminal')
+ok(deep.results.length === 2, 'S8b one oversized record does not end the search')
+const quoted = { kind: 'assistant', blocks: [{ type: 'tool_use', id: 'q', input: { text: '"type":"text" keel' } }], cid: 'q1', seq: 1 }
+appendDurableEvents(ROOM, 'quoted', [quoted, { kind: 'assistant', blocks: [{ type: 'text', text: 'the keel is done,"seq":9}' }], cid: 'q2', seq: 2 }])
+ok((await searchDurableSessionEventsAsync(ROOM, [{ term: 'quoted' }], 'keel')).results.map((result) => result.cid).join() === 'q2', 'S8c skips tool calls, keeps what the agent said')
+
+let asked = 0
+const dropped = await searchDurableSessionEventsAsync(ROOM, [{ term: 'deep' }], 'keel', { cancelled: () => ++asked > 2 })
+ok(dropped.partial && dropped.bytesRead < 1_000_000, 'S8d a newer query stops the older one early')
+
+// S9: a page asked for by seq must contain the event before it, even when the next
+// seek point lies behind records bigger than the page budget.
+appendDurableEvents(ROOM, 'wide', [tool(1), { kind: 'you', seq: 2, cid: 'wide-2', ts: 2, text: 'target' }, { ...tool(3), content: 'z'.repeat(3 * 1024 * 1024) }, tool(4), tool(5)])
+ok(readDurablePage(ROOM, 'wide', 3).events.some((event) => event.cid === 'wide-2'), 'S9 a page reaches its event past a giant record')
 
 try { fs.rmSync(TMP, { recursive: true, force: true }) } catch { /* noop */ }
 console.log(failures ? `\n${failures} FAILED` : '\nall passed')

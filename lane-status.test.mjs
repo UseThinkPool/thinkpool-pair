@@ -42,6 +42,29 @@ test('silent mid-turn lane becomes STUCK at the watchdog threshold, except compa
   assert.equal(laneStatusOf({ ...entry, stalled: true, compacting: true }, NOW).statusFlag, 'STUCK')
 })
 
+const openTool = (name = 'Bash') => ({ kind: 'assistant', blocks: [{ type: 'tool_use', id: 't1', name, input: {} }] })
+
+test('a runtime heartbeat keeps a quiet lane Working and leaves the visible action age alone', () => {
+  const entry = { _busyAnn: true, lastActionAt: NOW - 554_000, log: [openTool()], session: { turnActive: true, lastLivenessAt: NOW - 30_000 } }
+  const status = laneStatusOf(entry, NOW)
+  assert.equal(status.statusFlag, null)
+  assert.equal(status.lifecycle.state, 'Working')
+  assert.equal(status.lastActionAgeMs, 554_000)
+
+  const silent = { ...entry, session: { turnActive: true, lastLivenessAt: NOW - LANE_STATUS.toolStuckAfterMs } }
+  assert.equal(laneStatusOf(silent, NOW).lifecycle.reason, 'stalled', 'lost heartbeats are still reported')
+  const waiting = { ...entry, pending: new Map([['ask', { payload: { risk: 'ask' } }]]) }
+  assert.equal(laneStatusOf(waiting, NOW).lifecycle.reason, 'needs_input', 'a heartbeat never hides a question')
+})
+
+test('an unfinished tool may be silent until the force-stop mark on runtimes without heartbeats', () => {
+  const lane = (quiet, log) => laneStatusOf({ session: active(true), lastActionAt: NOW - quiet, log }, NOW).statusFlag
+  assert.equal(lane(120_000, [openTool()]), null)
+  assert.equal(lane(LANE_STATUS.toolStuckAfterMs, [openTool()]), 'STUCK')
+  assert.equal(lane(120_000, [openTool(), { kind: 'tool_result', toolUseId: 't1' }]), 'STUCK', 'a finished tool no longer explains silence')
+  assert.equal(lane(120_000, [openTool('TodoWrite')]), 'STUCK', 'a plan update never gets a result')
+})
+
 test('pending human input and repeated failures become BLOCKED', () => {
   const pending = new Map([['card', {}]])
   assert.deepEqual(

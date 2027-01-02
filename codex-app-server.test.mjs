@@ -473,6 +473,7 @@ test('Codex watchdog treats App Server token usage as native liveness', async ()
   session.sendTurn('reason for longer than the visible-output window')
   await waitFor(() => typeof completeTurn === 'function')
   clock.advance(250)
+  const quietSince = session.lastLivenessAt
   factoryOptions.onNotification('thread/tokenUsage/updated', {
     threadId: 'thread-token-liveness',
     turnId: 'turn-token-liveness',
@@ -482,6 +483,7 @@ test('Codex watchdog treats App Server token usage as native liveness', async ()
       modelContextWindow: 258_400,
     },
   })
+  assert.ok(session.lastLivenessAt > quietSince, 'the room roster reads the same clock')
   clock.advance(250)
 
   assert.equal(ended, false, 'native token progress keeps the App Server transport alive')

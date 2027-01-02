@@ -1,6 +1,5 @@
-// Tests for the Flow per-lane preview runtime.
+// Tests for the per-lane preview runtime.
 // Run: node --test bridge/preview-runner.test.js
-// Spec: docs/specs/2026-06-29-thinkpool-flow.md (Step 3).
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'

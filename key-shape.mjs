@@ -3,7 +3,7 @@
 
    Deliberately dependency-free (not even node: builtins beyond Buffer) so it can
    be imported from BOTH sides of the tarball boundary: the published
-   `thinkpool-pair` bridge and the Vercel serverless function api/config.js.
+   `thinkpool-pair` bridge and the server route api/config.js.
 
    Supabase runs two key generations side by side (see
    docs/specs/2026-07-10-supabase-key-migration.md §1a):

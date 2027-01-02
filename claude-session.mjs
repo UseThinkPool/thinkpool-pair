@@ -1229,6 +1229,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
             // model reasons, surfaced as the indicator's ↓ N tokens. Coarse,
             // emitted during extended thinking; not a per-token stream.
             if (m.subtype === 'thinking_tokens') {
+              lastEvtTs = Date.now()   // liveness even when the count below is not shown
               // The reasoning-phase estimate (smooth, but approximate). Only
               // surface it BEFORE real output streams — once message_delta gives
               // us authoritative output_tokens (which already include thinking),
@@ -1377,6 +1378,9 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
             // message_start opens a new one (fold the finished message into the
             // turn base first). Authoritative + monotonic within a turn.
             const ev = m.event
+            // Thinking and tool input stream for minutes without a room event. That is
+            // progress, not a stall. A bare `ping` only proves the socket is open.
+            if (ev?.type && ev.type !== 'ping') lastEvtTs = Date.now()
             // Live reply text (Codex parity): accumulate text_delta per content block and
             // emit a cumulative assistant_stream snapshot under a stable cid. Top-level only;
             // sub-agent prose stays nested under its Task card via the completed message.
@@ -1992,6 +1996,7 @@ export function startClaudeSession({ cwd, model, effort: initialEffort = 'high',
     get sessionId() { return sessionId },
     supportsNativeCommand(name) { return nativeSlashCommands ? nativeSlashCommands.has(String(name).replace(/^\/+/, '')) : null },
     get mode() { return mode },
+    get lastLivenessAt() { return lastEvtTs },   // the watchdog's clock, read by laneStatusOf
     get turnActive() { return turnActive },   // a turn is in flight (gates between-turns update restart — Slice 3 Contract #1)
     // Live non-ambient background tasks (update/park gates). They die with the process.
     get backgroundTaskCount() { return started ? backgroundTaskCount : 0 },
